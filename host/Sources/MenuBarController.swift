@@ -22,36 +22,33 @@ public class MenuBarController: NSObject, IPCServerDelegate {
     }
     
     private func setupStatusItem() {
-        // Create status item on the system status bar
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        // Create compact, icon-only status item on the system status bar
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.isVisible = true
+        statusItem.autosaveName = "SoundscapeMenuBarItem"
         
-        if let button = statusItem.button {
-            // Use native SF Symbol for guaranteed visibility on macOS
-            if let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Soundscape") {
-                image.isTemplate = true
-                button.image = image
-                button.imagePosition = .imageLeading
-            }
-            button.title = " 🌿"
-            button.toolTip = "Soundscape — Serum 2 Engine"
-        }
+        setIcon(name: "waveform")
+        statusItem.button?.toolTip = "Soundscape (Serum 2 Engine)"
         
         let menu = NSMenu()
         
-        let headerItem = NSMenuItem(title: "Soundscape — Serum 2 Host", action: nil, keyEquivalent: "")
+        let headerItem = NSMenuItem(title: "🎵 Soundscape — Serum 2 Host", action: nil, keyEquivalent: "")
         headerItem.isEnabled = false
         menu.addItem(headerItem)
         
         menu.addItem(NSMenuItem.separator())
         
-        statusMenuItem = NSMenuItem(title: "Status: Idle | Key: Lydian (0.0)", action: nil, keyEquivalent: "")
+        statusMenuItem = NSMenuItem(title: "Status: Idle | Mode: Lydian (0.00)", action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
         
         openGUIMenuItem = NSMenuItem(title: "Open Serum 2 Interface...", action: #selector(openGUIAction), keyEquivalent: "s")
         openGUIMenuItem.target = self
         menu.addItem(openGUIMenuItem)
+        
+        let testChordItem = NSMenuItem(title: "Play Lush Test Chord", action: #selector(playTestChordAction), keyEquivalent: "t")
+        testChordItem.target = self
+        menu.addItem(testChordItem)
         
         menu.addItem(NSMenuItem.separator())
         
@@ -70,7 +67,30 @@ public class MenuBarController: NSObject, IPCServerDelegate {
         menu.addItem(quitItem)
         
         statusItem.menu = menu
-        print("✅ Status item attached to NSStatusBar.system successfully.")
+        print("✅ Status item attached to NSStatusBar.system as compact waveform icon.")
+    }
+    
+    private func setIcon(name: String) {
+        guard let button = statusItem.button else { return }
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        if let img = NSImage(systemSymbolName: name, accessibilityDescription: "Soundscape")?.withSymbolConfiguration(config) {
+            img.isTemplate = true
+            button.image = img
+        }
+        button.title = ""
+    }
+    
+    @objc private func playTestChordAction() {
+        print("🎵 Playing test chord from Menu Bar...")
+        let chord: [UInt8] = [60, 64, 67, 71] // Cmaj7
+        for n in chord {
+            AudioEngineManager.shared.noteOn(note: n, velocity: 90)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) {
+            for n in chord {
+                AudioEngineManager.shared.noteOff(note: n)
+            }
+        }
     }
     
     @objc private func openGUIAction() {
@@ -107,20 +127,13 @@ public class MenuBarController: NSObject, IPCServerDelegate {
     }
     
     private func updateTitle() {
-        if let button = statusItem.button {
-            if AudioEngineManager.shared.isCurrentlyMuted() {
-                button.title = " 🔇"
-                return
-            }
-            let icon: String
-            if currentTension < 0.3 {
-                icon = "🌿"
-            } else if currentTension < 0.7 {
-                icon = "⚡"
-            } else {
-                icon = "🔥"
-            }
-            button.title = " \(icon) \(String(format: "%.2f", currentTension))"
+        guard let button = statusItem.button else { return }
+        if AudioEngineManager.shared.isCurrentlyMuted() {
+            setIcon(name: "speaker.slash")
+            button.toolTip = "Soundscape [Muted]"
+        } else {
+            setIcon(name: "waveform")
+            button.toolTip = "Soundscape: \(currentMode) | Tension: \(String(format: "%.2f", currentTension))"
         }
     }
 }

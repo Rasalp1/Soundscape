@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-Soundscape Demo Simulation
-Simulates a real Claude Code session lifecycle:
-1. Agent starts session
-2. Idyllic smooth progress (Lydian mode, low tension)
-3. Deep thinking & arpeggio speedup
-4. Error occurs (panic / traceback -> Aeolian/Locrian mode, tritone stabs)
-5. User issues '/review' command (arpeggio sweep)
-6. Agent fixes bug & passes tests (Major triad fanfare, resolution)
+Soundscape Vertical Layering Demonstration
+==========================================
+Demonstrates the video-game adaptive audio technique (Vertical Layering):
+1. [Calm/Idle] Layer 1 (Harmonic Ground) breathes solo. Layer 2 & 3 are silent.
+2. [Flow / Coding] Agent streams tokens -> Layer 2 (Flow Arp) smoothly crossfades in.
+3. [Threat / Boss] Agent hits compile errors -> Layer 3 (Threat Layer) swells up seamlessly
+   (Sub bass surges, filter saturates, chords pivot into Aeolian/Phrygian without interrupting tempo).
+4. [User /review] Stinger flourish cuts through the mix.
+5. [Resolution] Tests pass -> Threat Layer dissolves back to 0%, Shimmer & Reverb Bloom expand.
 """
 import sys
 import os
@@ -18,90 +19,87 @@ from soundscape.host_client import HostClient
 from soundscape.conductor import Conductor
 from soundscape.cli import check_or_start_host
 
-def run_simulation():
+def run_vertical_layer_demo():
     client = HostClient()
     if not check_or_start_host(client):
         sys.exit(1)
 
     conductor = Conductor(client)
     conductor.start()
-    
-    print("=" * 60)
-    print("🎬 Starting Soundscape Dynamic Audio Simulation...")
-    print("=" * 60)
 
-    # 1. Session Start
-    print("\n[Step 1] Agent session starts...")
-    conductor.handle_event({"type": "session_start", "session_id": "demo-sim"})
-    time.sleep(2.5)
+    print("=" * 68)
+    print("🎮 ADAPTIVE AUDIO: VERTICAL LAYERING DEMO")
+    print("=" * 68)
 
-    # 2. Idyllic Progress
-    print("\n[Step 2] Agent exploring codebase (Smooth & Idyllic, Lydian Mode)...")
-    for _ in range(6):
+    # 1. Idle: Only Layer 1 (Ground) is active
+    print("\n[Phase 1: PEACE] Only Layer 1 (Harmonic Bed) is audible.")
+    print("   • Layer 1 (Ground): 100% (Warm, lush, breathing with 0.07Hz LFO)")
+    print("   • Layer 2 (Flow Arp): 0% (Silent)")
+    print("   • Layer 3 (Threat Layer): 0% (Silent)")
+    conductor.handle_event({"type": "session_start", "session_id": "vertical-demo"})
+    time.sleep(7.5)
+
+    # 2. Activity: Layer 2 crossfades in
+    print("\n[Phase 2: FLOW LAYER EMERGES] Agent begins rapid code generation...")
+    print("   • Watch Layer 2 (Flow Arp) smoothly fade in over 2 seconds...")
+    for i in range(10):
         conductor.handle_event({
             "type": "agent_stream",
-            "session_id": "demo-sim",
-            "text": "Reading files and understanding architecture. System is clean and nominal.",
-            "tokens": 25,
+            "session_id": "vertical-demo",
+            "text": "Writing high-speed algorithms, parser AST nodes, and data structures...",
+            "tokens": 45,
             "is_error": False,
             "is_success": False
         })
-        time.sleep(0.8)
-
-    # 3. High streaming activity
-    print("\n[Step 3] Rapid code generation (Token velocity spike -> Arpeggiator accelerates)...")
-    for _ in range(8):
-        conductor.handle_event({
-            "type": "agent_stream",
-            "session_id": "demo-sim",
-            "text": "Writing module implementations, functions, and data structures...",
-            "tokens": 60,
-            "is_error": False,
-            "is_success": False
-        })
-        time.sleep(0.35)
-
-    # 4. Critical Error!
-    print("\n[Step 4] 💥 Test failure & compiler error encountered (Dissonant Mode + Error Stab)!")
-    conductor.handle_event({
-        "type": "agent_stream",
-        "session_id": "demo-sim",
-        "text": "AssertionError: test failed! Fatal compiler error in build pipeline. Panic at line 42.",
-        "tokens": 15,
-        "is_error": True,
-        "is_success": False
-    })
+        time.sleep(0.40)
     time.sleep(3.0)
 
-    # 5. User issues /review
-    print("\n[Step 5] 🔍 User triggers '/review' command (Filter sweep & stinger)...")
+    # 3. Crisis / Boss: Layer 3 swells in seamlessly
+    print("\n[Phase 3: THREAT LAYER SWELLS] Agent hits compiler failure & broken tests!")
+    print("   • Watch Layer 3 (Threat / Grit) swell in seamlessly like a boss approaching...")
+    print("   • Sub-bass surges, filter drive saturates, chord progression darkens...")
+    for i in range(6):
+        conductor.handle_event({
+            "type": "agent_stream",
+            "session_id": "vertical-demo",
+            "text": "AssertionError: compilation failed! Multiple test crashes, syntax panic.",
+            "tokens": 15,
+            "is_error": True,
+            "is_success": False
+        })
+        time.sleep(1.0)
+    time.sleep(4.5)
+
+    # 4. User issues /review
+    print("\n[Phase 4: /REVIEW STINGER] User intervenes with code review command...")
     conductor.handle_event({
         "type": "command",
         "command": "/review",
-        "session_id": "demo-sim"
-    })
-    time.sleep(2.5)
-
-    # 6. Bug Fixed & Tests Passed
-    print("\n[Step 6] ✨ Bug fixed! All tests pass (Resolution Chime & Fanfare)!")
-    conductor.handle_event({
-        "type": "agent_stream",
-        "session_id": "demo-sim",
-        "text": "Tests passed: 42 passed, 0 failed. Build verified clean and operational.",
-        "tokens": 30,
-        "is_error": False,
-        "is_success": True
+        "session_id": "vertical-demo"
     })
     time.sleep(3.5)
 
-    print("\n[Step 7] Session complete. Returning to gentle ambient drone.")
-    conductor.handle_event({"type": "session_end", "session_id": "demo-sim"})
-    time.sleep(2.0)
+    # 5. Victory: Threat dissolves, Transcendence blooms
+    print("\n[Phase 5: RESOLUTION & TRANSCENDENCE] Bug fixed! All tests pass.")
+    print("   • Layer 3 (Threat) smoothly dissolves back to 0%.")
+    print("   • Shimmer air layer & cavernous reverb bloom into wide spatial expanse...")
+    conductor.handle_event({
+        "type": "agent_stream",
+        "session_id": "vertical-demo",
+        "text": "All 42 unit tests passed cleanly. System verified operational.",
+        "tokens": 25,
+        "is_error": False,
+        "is_success": True
+    })
+    time.sleep(7.5)
+
+    print("\n[Phase 6] Session complete. Returning to peaceful ambient rest.")
+    conductor.handle_event({"type": "session_end", "session_id": "vertical-demo"})
+    time.sleep(3.0)
 
     conductor.stop()
     client.close()
-    print("\n🎉 Simulation complete! Soundscape is fully operational.")
+    print("\n🎉 Vertical Layering demonstration complete!\n")
 
 if __name__ == "__main__":
-    run_simulation()
-
+    run_vertical_layer_demo()

@@ -141,9 +141,15 @@ public class IPCServer {
         case "set_param":
             if let name = json["name"] as? String, let val = json["value"] as? Double {
                 let ok = AudioEngineManager.shared.setParameter(name: name, value: Float(val))
-                let reply = "{\"status\": \"\(ok ? "ok" : "param_not_found")\", \"name\": \"\(name)\"}\n"
-                reply.withCString { _ = write(clientFd, $0, strlen($0)) }
+                if json["reply"] as? Bool == true {
+                    let reply = "{\"status\": \"\(ok ? "ok" : "param_not_found")\", \"name\": \"\(name)\"}\n"
+                    reply.withCString { _ = write(clientFd, $0, strlen($0)) }
+                }
             }
+        case "set_fx":
+            let rev = Float(json["reverb"] as? Double ?? 0.5)
+            let del = Float(json["delay"] as? Double ?? 0.3)
+            AudioEngineManager.shared.setFX(reverbMix: rev, delayMix: del)
         case "get_param":
             if let name = json["name"] as? String {
                 if let val = AudioEngineManager.shared.getParameter(name: name) {

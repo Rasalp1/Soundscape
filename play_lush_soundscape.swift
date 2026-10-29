@@ -33,9 +33,24 @@ AVAudioUnit.instantiate(with: desc, options: .loadInProcess) { unit, error in
         return
     }
 
-    // Attach directly to engine and default system output
+    // Attach audio units and configure spatial delay + reverb chain
+    let delayNode = AVAudioUnitDelay()
+    delayNode.delayTime = 0.42
+    delayNode.feedback = 48.0
+    delayNode.lowPassCutoff = 4500.0
+    delayNode.wetDryMix = 40.0
+
+    let reverbNode = AVAudioUnitReverb()
+    reverbNode.loadFactoryPreset(.largeHall2)
+    reverbNode.wetDryMix = 55.0
+
     engine.attach(unit)
-    engine.connect(unit, to: engine.mainMixerNode, format: nil)
+    engine.attach(delayNode)
+    engine.attach(reverbNode)
+
+    engine.connect(unit, to: delayNode, format: nil)
+    engine.connect(delayNode, to: reverbNode, format: nil)
+    engine.connect(reverbNode, to: engine.mainMixerNode, format: nil)
 
     do {
         try engine.start()
@@ -79,7 +94,7 @@ AVAudioUnit.instantiate(with: desc, options: .loadInProcess) { unit, error in
     }
 
     // --- CONFIGURE LUSH SOUNDSCAPE SYNTHESIS ---
-    print("\n🎛️  Configuring 9-Voice Unison, Detune & Spatial Reverb/Delay...")
+    print("\n🎛️  Configuring 9-Voice Unison (100% Blend), Sub/Canopy Octaves & Amp Envelope...")
     setParam("Main Vol", 0.90)
     setParam("Bus 1 Vol", 0.90)
 
@@ -88,33 +103,47 @@ AVAudioUnit.instantiate(with: desc, options: .loadInProcess) { unit, error in
     setParam("A Level", 0.85)
     setParam("A Unison", 0.60)        // 9-10 voices
     setParam("A Uni Detune", 0.25)    // Silky chorus spread
-    setParam("A Uni Blend", 0.72)     // Centered root anchor, wide wings
+    setParam("A Uni Blend", 1.0)      // 100% unison blend
     setParam("A Uni Width", 1.0)      // 100% stereo panorama
     setParam("A Rand Phase", 1.0)     // 100% phase randomization (no clicky transient)
     setParam("A Position", 0.25)      // Warm analog saw table
+    setParam("A Octave", 0.50)        // 0 st fundamental body
+    setParam("A Warp", 0.0)           // Skip FM
 
-    // Osc B: Glassy shimmer layer
+    // Osc B: Glassy canopy shimmer layer (+1 Octave)
     setParam("B Enable", 1.0)
-    setParam("B Level", 0.45)
+    setParam("B Level", 0.50)
     setParam("B Unison", 0.35)        // 5 voices
     setParam("B Uni Detune", 0.16)
-    setParam("B Uni Blend", 0.65)
+    setParam("B Uni Blend", 1.0)      // 100% unison blend
     setParam("B Uni Width", 1.0)
     setParam("B Rand Phase", 1.0)
     setParam("B Position", 0.50)
+    setParam("B Octave", 0.625)       // +1 Octave (+12 st) crystalline canopy
 
-    // Sub & Textured Noise
+    // Sub & Textured Noise: Ground floor (-1 Octave)
     setParam("Sub Enable", 1.0)
-    setParam("Sub Level", 0.50)
+    setParam("Sub Level", 0.45)
+    setParam("Sub Shape", 0.0)        // Pure sine
+    setParam("Sub Octave", 0.375)     // -1 Octave (-12 st) sub grounding
     setParam("Noise Enable", 1.0)
-    setParam("Noise Level", 0.18)
+    setParam("Noise Level", 0.16)
 
     // Warm Ladder Filter 1
     setParam("Filter 1 On", 1.0)
-    setParam("Filter 1 Freq", 0.70)
+    setParam("Filter 1 Type", 0.0093) // Ladder lowpass
+    setParam("Filter 1 Freq", 0.68)
     setParam("Filter 1 Res", 0.18)
     setParam("Filter 1 Drive", 0.15)
     setParam("Filter 1 Wet", 1.0)
+    setParam("Cutoff Rand", 0.20)
+
+    // Amp Envelope: 1.8s slow swell and 4.5s natural dissolve
+    setParam("Env 1 Attack", 0.56)    // ~1.8s swell
+    setParam("Env 1 Decay", 0.55)
+    setParam("Env 1 Sustain", 0.85)
+    setParam("Env 1 Release", 0.68)   // ~4.5s dissolve
+    setParam("Env 1 Atk Curve", 0.60)
 
     // Serum Internal FX Macros
     setParam("Macro 1", 0.15) // Warm tension
@@ -154,9 +183,11 @@ AVAudioUnit.instantiate(with: desc, options: .loadInProcess) { unit, error in
         let steps = Int((duration - 0.6) * 20.0)
         for _ in 0..<steps {
             let elapsed = Date().timeIntervalSince1970 - startTime
-            // 0.07 Hz WT Pos, 0.11 Hz Filter Cutoff
+            // 0.07 Hz WT Pos, composite dual-LFO Filter Cutoff (0.11 Hz + 0.043 Hz ocean tide)
             let wt = Float(0.20 + 0.28 * (0.5 + 0.5 * sin(2.0 * .pi * 0.07 * elapsed)))
-            let flt = Float(0.62 + 0.15 * (0.5 + 0.5 * sin(2.0 * .pi * 0.11 * elapsed)))
+            let lfo1 = sin(2.0 * .pi * 0.11 * elapsed)
+            let lfo2 = sin(2.0 * .pi * 0.043 * elapsed)
+            let flt = Float(0.66 + 0.15 * (0.65 * lfo1 + 0.35 * lfo2))
             setParam("A Position", wt)
             setParam("Filter 1 Freq", flt)
             Thread.sleep(forTimeInterval: 0.05)

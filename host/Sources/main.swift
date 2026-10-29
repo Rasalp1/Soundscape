@@ -19,6 +19,11 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         print("✅ Soundscape Host is running in macOS Menu Bar.")
     }
     
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        AudioEngineManager.shared.showPluginWindow()
+        return true
+    }
+    
     public func applicationWillTerminate(_ notification: Notification) {
         AudioEngineManager.shared.stop()
         IPCServer.shared.stop()

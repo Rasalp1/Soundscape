@@ -14,6 +14,8 @@ public class AudioEngineManager: NSObject {
     
     private let engine = AVAudioEngine()
     private var serumAudioUnit: AVAudioUnit?
+    private var delayNode: AVAudioUnitDelay?
+    private var reverbNode: AVAudioUnitReverb?
     private var pluginWindow: NSWindow?
     private var isMuted = false
     private var savedVolume: Float = 1.0
@@ -60,7 +62,25 @@ public class AudioEngineManager: NSObject {
             
             self.serumAudioUnit = unit
             self.engine.attach(unit)
-            self.engine.connect(unit, to: self.engine.mainMixerNode, format: nil)
+            
+            // Spatial FX processing rack: Serum 2 -> Ping-Pong Delay -> Cathedral/Large Hall Reverb -> Main Mixer
+            let delay = AVAudioUnitDelay()
+            delay.delayTime = 0.42
+            delay.feedback = 48.0
+            delay.lowPassCutoff = 4500.0
+            delay.wetDryMix = 35.0 // Default 35% wet
+            self.delayNode = delay
+            self.engine.attach(delay)
+            
+            let reverb = AVAudioUnitReverb()
+            reverb.loadFactoryPreset(.largeHall2)
+            reverb.wetDryMix = 50.0 // Default 50% wet
+            self.reverbNode = reverb
+            self.engine.attach(reverb)
+            
+            self.engine.connect(unit, to: delay, format: nil)
+            self.engine.connect(delay, to: reverb, format: nil)
+            self.engine.connect(reverb, to: self.engine.mainMixerNode, format: nil)
             
             // Index the parameter tree
             if let tree = unit.auAudioUnit.parameterTree {
@@ -181,7 +201,7 @@ public class AudioEngineManager: NSObject {
     }
     
     public func setMacro(index: Int, normalizedValue: Float, channel: UInt8 = 0) {
-        // Direct parameter tree update for instant Macro control
+        // Direct parameter tree update for instant Macro control inside Serum 2
         let macroName = "Macro \(index)"
         _ = setParameter(name: macroName, value: normalizedValue)
         
@@ -198,6 +218,20 @@ public class AudioEngineManager: NSObject {
                 controlChange(controller: cc, value: val, channel: channel)
             }
         }
+        
+        // Spatial Audio DSP routing:
+        // Macro 3 = Reverb Bloom (0.0 to 1.0 -> 0% to 100% wet)
+        // Macro 4 = Delay Wash (0.0 to 1.0 -> 0% to 80% wet)
+        if index == 3 {
+            reverbNode?.wetDryMix = max(0.0, min(100.0, normalizedValue * 100.0))
+        } else if index == 4 {
+            delayNode?.wetDryMix = max(0.0, min(80.0, normalizedValue * 80.0))
+        }
+    }
+    
+    public func setFX(reverbMix: Float, delayMix: Float) {
+        reverbNode?.wetDryMix = max(0.0, min(100.0, reverbMix * 100.0))
+        delayNode?.wetDryMix = max(0.0, min(80.0, delayMix * 80.0))
     }
     
     public func pitchBend(value: UInt16, channel: UInt8 = 0) {

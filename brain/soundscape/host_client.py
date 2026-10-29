@@ -78,6 +78,14 @@ class HostClient:
         except Exception:
             return None
 
+    def set_fx(self, reverb_mix: float, delay_mix: float) -> bool:
+        """Normalized 0.0 to 1.0 wet mix for spatial Reverb and Delay"""
+        return self.send({
+            "cmd": "set_fx",
+            "reverb": float(max(0.0, min(1.0, reverb_mix))),
+            "delay": float(max(0.0, min(1.0, delay_mix)))
+        })
+
     def set_macro(self, index: int, value: float, channel: int = 0) -> bool:
         """value is normalized 0.0 to 1.0"""
         return self.send({
