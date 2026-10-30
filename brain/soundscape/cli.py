@@ -3,6 +3,7 @@ import os
 import time
 import subprocess
 import argparse
+import signal
 from .host_client import HostClient
 from .conductor import Conductor
 from .agent_watcher import AgentWatcher
@@ -55,15 +56,22 @@ def cmd_start(args):
     print("   • Menu Bar Icon: Active in top macOS bar (Click to open Serum UI)")
     print("   • Press Ctrl+C to stop.\n")
 
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        print("\nStopping Soundscape...")
+    def shutdown_handler(signum=None, frame=None):
+        print("\nStopping Soundscape gracefully...")
         watcher.stop()
         conductor.stop()
         client.close()
         print("Done.")
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, shutdown_handler)
+    signal.signal(signal.SIGTERM, shutdown_handler)
+
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        shutdown_handler()
 
 def cmd_test_note(args):
     client = HostClient()
@@ -79,6 +87,47 @@ def cmd_test_note(args):
         client.note_off(n)
     print("✅ Test chord completed.")
 
+def cmd_test_stingers(args):
+    client = HostClient()
+    if not check_or_start_host(client):
+        print("❌ Could not connect to Soundscape host.")
+        sys.exit(1)
+    
+    conductor = Conductor(client)
+    conductor.start()
+    
+    print("=" * 68)
+    print("🔔 SOUNDSCAPE EVENT STINGERS & CUES DEMO")
+    print("=" * 68)
+    
+    print("\n1. 🌟 SESSION STARTUP CUE")
+    print("   • Triggered when a new agent session is launched.")
+    print("   • Rising chord progression greeting (Root -> 4th -> 5th -> Blooming Triad).")
+    conductor.handle_event({"type": "session_start", "agent": "Claude Code", "session_id": "test-session"})
+    time.sleep(3.2)
+    
+    print("\n2. 💬 USER CHAT PROMPT CUE")
+    print("   • Triggered when the user submits a new prompt or instruction.")
+    print("   • Crisp crystalline dual-tone intake chime.")
+    conductor.handle_event({"type": "user_prompt", "agent": "Claude Code", "session_id": "test-session", "text": "Fix the parser bug"})
+    time.sleep(2.5)
+    
+    print("\n3. ✨ AGENT ANSWER COMPLETION CUE")
+    print("   • Triggered when the agent completes streaming its response / finishes task.")
+    print("   • Major 9th resolving cadence bloom with lingering release.")
+    conductor.handle_event({"type": "answer_complete", "agent": "Claude Code", "session_id": "test-session"})
+    time.sleep(3.5)
+    
+    print("\n4. 🛑 SESSION TERMINATION CUE")
+    print("   • Triggered when a session exits or shuts down.")
+    print("   • Calming descending sunset cadence easing into peaceful silence.")
+    conductor.handle_event({"type": "session_end", "session_id": "test-session"})
+    time.sleep(3.5)
+    
+    conductor.stop()
+    client.close()
+    print("\n🎉 All 4 event stingers demonstrated successfully!\n")
+
 def cmd_gui(args):
     client = HostClient()
     if not check_or_start_host(client):
@@ -87,21 +136,88 @@ def cmd_gui(args):
     client.open_gui()
     print("✅ Opened Serum 2 GUI window.")
 
+def cmd_mute(args):
+    client = HostClient()
+    if not client.connect():
+        print("❌ Could not connect to Soundscape host (is it running?).")
+        sys.exit(1)
+    client.mute(True)
+    print("🔇 Soundscape audio muted.")
+
+def cmd_unmute(args):
+    client = HostClient()
+    if not client.connect():
+        print("❌ Could not connect to Soundscape host (is it running?).")
+        sys.exit(1)
+    client.mute(False)
+    print("🔊 Soundscape audio unmuted.")
+
+def cmd_service(args):
+    plist_path = os.path.expanduser("~/Library/LaunchAgents/com.soundscape.engine.plist")
+    action = args.action
+
+    if action == "status":
+        res = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
+        lines = [line for line in res.stdout.splitlines() if "soundscape" in line.lower()]
+        if lines:
+            print("🟢 Soundscape LaunchAgent Status:")
+            for l in lines:
+                print(f"   {l}")
+        else:
+            print("⚪ Soundscape LaunchAgent is NOT loaded.")
+    elif action == "start":
+        if not os.path.exists(plist_path):
+            print(f"❌ LaunchAgent plist not found at {plist_path}.")
+            sys.exit(1)
+        subprocess.run(["launchctl", "load", plist_path])
+        print("✅ Soundscape background service started.")
+    elif action == "stop":
+        subprocess.run(["launchctl", "unload", plist_path])
+        print("🛑 Soundscape background service stopped.")
+    elif action == "restart":
+        subprocess.run(["launchctl", "unload", plist_path])
+        time.sleep(1)
+        subprocess.run(["launchctl", "load", plist_path])
+        print("🔄 Soundscape background service restarted.")
+    elif action == "logs":
+        log_file = os.path.expanduser("~/Library/Logs/Soundscape/soundscape.out.log")
+        if os.path.exists(log_file):
+            print(f"📜 Last 30 lines of {log_file}:\n")
+            with open(log_file, "r") as f:
+                lines = f.readlines()
+                print("".join(lines[-30:]))
+        else:
+            print("No log file found.")
+
 def main():
     parser = argparse.ArgumentParser(description="Soundscape: Dynamic live audio for coding agents")
     subparsers = parser.add_subparsers(dest="command")
 
-    subparsers.add_parser("start", help="Start the soundscape brain and monitor agents")
+    subparsers.add_parser("start", help="Start the soundscape brain in foreground")
     subparsers.add_parser("test-note", help="Send a test MIDI chord to Serum 2")
+    subparsers.add_parser("test-stingers", help="Play all 4 lifecycle event stingers (Startup, Prompt, Complete, Termination)")
     subparsers.add_parser("gui", help="Open the Serum 2 synth interface window")
+    subparsers.add_parser("mute", help="Mute Soundscape audio")
+    subparsers.add_parser("unmute", help="Unmute Soundscape audio")
+
+    svc_parser = subparsers.add_parser("service", help="Manage the 24/7 background LaunchAgent service")
+    svc_parser.add_argument("action", choices=["status", "start", "stop", "restart", "logs"], default="status", nargs="?")
 
     args = parser.parse_args()
     if args.command == "start" or args.command is None:
         cmd_start(args)
     elif args.command == "test-note":
         cmd_test_note(args)
+    elif args.command == "test-stingers":
+        cmd_test_stingers(args)
     elif args.command == "gui":
         cmd_gui(args)
+    elif args.command == "mute":
+        cmd_mute(args)
+    elif args.command == "unmute":
+        cmd_unmute(args)
+    elif args.command == "service":
+        cmd_service(args)
     else:
         parser.print_help()
 

@@ -1,4 +1,10 @@
 #!/bin/bash
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
-PYTHONPATH="$DIR/brain" python3 -m soundscape.cli "$@"
-
+if [ -x "/opt/homebrew/bin/python3" ]; then
+    PY="/opt/homebrew/bin/python3"
+elif [ -x "/usr/local/bin/python3" ]; then
+    PY="/usr/local/bin/python3"
+else
+    PY="$(which python3)"
+fi
+PYTHONPATH="$DIR/brain" "$PY" -m soundscape.cli "$@"

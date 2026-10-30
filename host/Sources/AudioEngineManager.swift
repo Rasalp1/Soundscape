@@ -9,16 +9,34 @@ import AppKit
     func uiView(forAudioUnit inAudioUnit: AudioUnit, in inPreferredSize: NSSize) -> NSView?
 }
 
+private class ParamWatcher: NSObject {
+    weak var manager: AudioEngineManager?
+    
+    init(manager: AudioEngineManager) {
+        self.manager = manager
+    }
+    
+    override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
+        guard let manager = manager, !manager.isProgrammaticUpdate else { return }
+        guard let param = object as? AUParameter else { return }
+        manager.handleUserParameterChange(param: param)
+    }
+}
+
 public class AudioEngineManager: NSObject {
     public static let shared = AudioEngineManager()
     
     private let engine = AVAudioEngine()
     private var serumAudioUnit: AVAudioUnit?
-    private var delayNode: AVAudioUnitDelay?
-    private var reverbNode: AVAudioUnitReverb?
     private var pluginWindow: NSWindow?
+    private var pluginViewController: NSViewController?
     private var isMuted = false
     private var savedVolume: Float = 1.0
+    
+    // Tracks when parameters are modified via IPC vs by user in the UI
+    fileprivate var isProgrammaticUpdate = false
+    private var paramWatcher: ParamWatcher?
+    private var lastUserLogTime: [String: TimeInterval] = [:]
     
     // Parameter dictionary cached by display name (case-insensitive)
     private var parameterMap: [String: AUParameter] = [:]
@@ -62,32 +80,21 @@ public class AudioEngineManager: NSObject {
             
             self.serumAudioUnit = unit
             self.engine.attach(unit)
+            self.engine.connect(unit, to: self.engine.mainMixerNode, format: nil)
             
-            // Spatial FX processing rack: Serum 2 -> Ping-Pong Delay -> Cathedral/Large Hall Reverb -> Main Mixer
-            let delay = AVAudioUnitDelay()
-            delay.delayTime = 0.42
-            delay.feedback = 48.0
-            delay.lowPassCutoff = 4500.0
-            delay.wetDryMix = 35.0 // Default 35% wet
-            self.delayNode = delay
-            self.engine.attach(delay)
-            
-            let reverb = AVAudioUnitReverb()
-            reverb.loadFactoryPreset(.largeHall2)
-            reverb.wetDryMix = 50.0 // Default 50% wet
-            self.reverbNode = reverb
-            self.engine.attach(reverb)
-            
-            self.engine.connect(unit, to: delay, format: nil)
-            self.engine.connect(delay, to: reverb, format: nil)
-            self.engine.connect(reverb, to: self.engine.mainMixerNode, format: nil)
-            
-            // Index the parameter tree
+            // Index the parameter tree and install real-time UI interaction listeners
             if let tree = unit.auAudioUnit.parameterTree {
                 for p in tree.allParameters {
                     self.parameterMap[p.displayName.lowercased()] = p
                 }
                 print("✅ Indexed \(self.parameterMap.count) parameters for programmatic control")
+                
+                let watcher = ParamWatcher(manager: self)
+                self.paramWatcher = watcher
+                for p in tree.allParameters {
+                    p.addObserver(watcher, forKeyPath: "value", options: [.new], context: nil)
+                }
+                print("👀 Installed real-time UI interaction listeners across \(tree.allParameters.count) Serum parameters")
             }
             
             do {
@@ -142,10 +149,37 @@ public class AudioEngineManager: NSObject {
         }
     }
     
+    // MARK: - Real-Time User Interface Interaction Handler
+    
+    fileprivate func handleUserParameterChange(param: AUParameter) {
+        let name = param.displayName
+        let val = param.value
+        
+        if name.lowercased() == "main vol" {
+            self.savedVolume = val
+        }
+        
+        let now = Date().timeIntervalSince1970
+        let last = lastUserLogTime[name] ?? 0
+        if (now - last) > 0.35 {
+            lastUserLogTime[name] = now
+            print("🎛️ [UI Interaction] User adjusted '\(name)' to \(String(format: "%.3f", val)) — broadcasting to engine")
+        }
+        
+        IPCServer.shared.broadcast(event: [
+            "event": "param_changed",
+            "name": name,
+            "value": Double(val)
+        ])
+    }
+    
     // MARK: - Programmatic Parameter Control (Knobs, Sliders, Switches)
     
     @discardableResult
     public func setParameter(name: String, value: Float) -> Bool {
+        isProgrammaticUpdate = true
+        defer { isProgrammaticUpdate = false }
+        
         guard let p = parameterMap[name.lowercased()] else {
             // Try fuzzy match
             if let match = parameterMap.first(where: { $0.key.contains(name.lowercased()) }) {
@@ -218,20 +252,10 @@ public class AudioEngineManager: NSObject {
                 controlChange(controller: cc, value: val, channel: channel)
             }
         }
-        
-        // Spatial Audio DSP routing:
-        // Macro 3 = Reverb Bloom (0.0 to 1.0 -> 0% to 100% wet)
-        // Macro 4 = Delay Wash (0.0 to 1.0 -> 0% to 80% wet)
-        if index == 3 {
-            reverbNode?.wetDryMix = max(0.0, min(100.0, normalizedValue * 100.0))
-        } else if index == 4 {
-            delayNode?.wetDryMix = max(0.0, min(80.0, normalizedValue * 80.0))
-        }
     }
     
     public func setFX(reverbMix: Float, delayMix: Float) {
-        reverbNode?.wetDryMix = max(0.0, min(100.0, reverbMix * 100.0))
-        delayNode?.wetDryMix = max(0.0, min(80.0, delayMix * 80.0))
+        // Serum 2 internal FX are configured directly inside Serum 2 / via Macros
     }
     
     public func pitchBend(value: UInt16, channel: UInt8 = 0) {
@@ -290,7 +314,8 @@ public class AudioEngineManager: NSObject {
                 guard let self = self else { return }
                 DispatchQueue.main.async {
                     if let vc = viewController {
-                        self.presentWindow(with: vc.view)
+                        self.pluginViewController = vc
+                        self.presentWindow(with: vc.view, controller: vc)
                     } else {
                         self.loadAUv2UI(audioUnit: unit.audioUnit)
                     }
@@ -345,20 +370,23 @@ public class AudioEngineManager: NSObject {
         }
         
         let factory = factoryClass.init()
-        let selector = NSSelectorFromString("uiViewForAudioUnit:inSize:")
-        if factory.responds(to: selector) {
+        let selectorWithSize = NSSelectorFromString("uiViewForAudioUnit:withSize:")
+        let selectorInSize = NSSelectorFromString("uiViewForAudioUnit:inSize:")
+        let selector = factory.responds(to: selectorWithSize) ? selectorWithSize : (factory.responds(to: selectorInSize) ? selectorInSize : nil)
+        
+        if let sel = selector {
             let prefSize = NSSize(width: 800, height: 600)
-            if let method = class_getInstanceMethod(factoryClass, selector) {
+            if let method = class_getInstanceMethod(factoryClass, sel) {
                 typealias Function = @convention(c) (AnyObject, Selector, AudioUnit, NSSize) -> AnyObject?
                 let function = unsafeBitCast(method_getImplementation(method), to: Function.self)
-                if let viewObj = function(factory, selector, audioUnit, prefSize) as? NSView {
-                    self.presentWindow(with: viewObj)
+                if let viewObj = function(factory, sel, audioUnit, prefSize) as? NSView {
+                    self.presentWindow(with: viewObj, controller: nil)
                 }
             }
         }
     }
     
-    private func presentWindow(with view: NSView) {
+    private func presentWindow(with view: NSView, controller: NSViewController? = nil) {
         let contentRect = NSRect(x: 100, y: 100, width: max(view.frame.width, 850), height: max(view.frame.height, 550))
         let window = NSWindow(
             contentRect: contentRect,
@@ -368,7 +396,11 @@ public class AudioEngineManager: NSObject {
         )
         window.title = "Serum 2 — Soundscape Host"
         window.isReleasedWhenClosed = false
-        window.contentView = view
+        if let controller = controller {
+            window.contentViewController = controller
+        } else {
+            window.contentView = view
+        }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

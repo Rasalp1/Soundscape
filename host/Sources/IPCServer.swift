@@ -9,6 +9,7 @@ public class IPCServer {
     public weak var delegate: IPCServerDelegate?
     
     private let socketPath = "/tmp/soundscape.sock"
+    private let ipcQueue = DispatchQueue(label: "com.soundscape.ipc", qos: .userInteractive)
     private var serverSource: DispatchSourceRead?
     private var serverSocket: Int32 = -1
     private var clientSources: [Int32: DispatchSourceRead] = [:]
@@ -59,7 +60,7 @@ public class IPCServer {
         let flags = fcntl(serverSocket, F_GETFL, 0)
         _ = fcntl(serverSocket, F_SETFL, flags | O_NONBLOCK)
         
-        let source = DispatchSource.makeReadSource(fileDescriptor: serverSocket, queue: DispatchQueue.global(qos: .userInteractive))
+        let source = DispatchSource.makeReadSource(fileDescriptor: serverSocket, queue: ipcQueue)
         source.setEventHandler { [weak self] in
             self?.acceptClients()
         }
@@ -93,7 +94,7 @@ public class IPCServer {
         
         clientBuffers[clientFd] = Data()
         
-        let clientSource = DispatchSource.makeReadSource(fileDescriptor: clientFd, queue: DispatchQueue.global(qos: .userInteractive))
+        let clientSource = DispatchSource.makeReadSource(fileDescriptor: clientFd, queue: ipcQueue)
         clientSource.setEventHandler { [weak self] in
             self?.readFromClient(clientFd: clientFd)
         }
@@ -207,14 +208,33 @@ public class IPCServer {
         }
     }
     
-    public func stop() {
-        for (_, src) in clientSources {
-            src.cancel()
+    public func broadcast(event: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: event, options: []) else { return }
+        var lineData = data
+        lineData.append(UInt8(ascii: "\n"))
+        
+        ipcQueue.async { [weak self] in
+            guard let self = self else { return }
+            for (fd, _) in self.clientSources {
+                lineData.withUnsafeBytes { ptr in
+                    guard let base = ptr.baseAddress else { return }
+                    _ = write(fd, base, lineData.count)
+                }
+            }
         }
-        clientSources.removeAll()
-        clientBuffers.removeAll()
-        serverSource?.cancel()
-        serverSource = nil
-        unlink(socketPath)
+    }
+    
+    public func stop() {
+        ipcQueue.sync { [weak self] in
+            guard let self = self else { return }
+            for (_, src) in self.clientSources {
+                src.cancel()
+            }
+            self.clientSources.removeAll()
+            self.clientBuffers.removeAll()
+            self.serverSource?.cancel()
+            self.serverSource = nil
+            unlink(self.socketPath)
+        }
     }
 }

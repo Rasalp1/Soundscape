@@ -66,13 +66,14 @@ Under the Osc settings (or Serum's Global panel), you can select the detune curv
 - **Crucial Setting**: Set `Rand` to **100%** and `Phase` anywhere in the middle.
 - **Why this matters**: If `Rand` is 0%, all unison voices restart at the identical phase angle every time a MIDI note is triggered. This produces an artificial, hollow "laser click" or metallic comb-filtered transient on the note attack. With `Rand` at 100%, every note trigger starts with voices at random positions in the cycle, exactly mimicking free-running analog synth voice cards.
 
-### Complementary Dual-Oscillator Pairing
-Do not duplicate the same waveform on both oscillators. Complementary timbres yield rich acoustic depth:
+### Complementary Tri-Oscillator Architecture
+Serum 2 introduces a dedicated third wavetable oscillator (**Oscillator C**), allowing for a full 3-tier synthesis stack. Do not duplicate the same waveform across oscillators; complementary timbres yield rich acoustic depth:
 
 | Oscillator | Waveform Selection | Octave | Unison / Detune | Purpose |
 |---|---|---|---|---|
-| **Osc A** | Rich Saw / Hybrid Analog / *Juno-106* or *Spectral Warmth* | `0 st` | 9 Voices, Detune 0.22, Blend 70 | Wide stereo canopy, lush midrange body |
-| **Osc B** | Glassy Morph / Vocal Formant / *Sin-Harmonics* | `+12 st` (or `+7 st`) | 5 Voices, Detune 0.14, Blend 60 | Shimmering crystalline overtones and air |
+| **Osc A** | Rich Saw / Hybrid Analog / *Juno-106* or *Spectral Warmth* | `0 st` | 9 Voices, Detune 0.24, Blend 100% | The Warm Harmonic Bed: foundational body and stereo canopy |
+| **Osc B** | Glassy Morph / Vocal Formant / *Sin-Harmonics* | `+12 st` | 5 Voices, Detune 0.16, Blend 100% | The Crystalline Canopy: shimmering high-frequency air and luster |
+| **Osc C** | Resonant Spectral / Warm Formant / *Pulse Warmth* | `0 st` | 7 Voices, Detune 0.20, Blend 100% | The Atmospheric Mid-Resonance: harmonic depth bridging body and canopy |
 | **Sub Osc** | Pure Sine Wave | `-12 st` or `-24 st` | 1 Voice (Direct out bypassed to filter) | Anchors the pad with a deep, monophonic harmonic floor |
 | **Noise Osc**| Atmospheric Vinyl / Tape Hiss / Field Rain / Air | — | Pitched down, Filter engaged | Tactile organic texture that bridges digital synthesis and acoustic reality |
 
@@ -263,24 +264,30 @@ To immediately implement this soundscape architecture in Serum 2, dial in the fo
 
 | Section | Parameter | Setting | Notes |
 |---|---|---|---|
-| **Osc A** | Wavetable | *Analog Saw / Basic Shapes (Saw)* | Warm, rich harmonic spectrum |
+| **Osc A** | Wavetable | *Analog Saw / Basic Shapes (Saw)* | Warm, rich harmonic spectrum (0 st fundamental body) |
 | | Unison Voices | `9 Voices` | Dense chorus cluster |
-| | Detune | `0.20 – 0.24` | Musical shimmer without dissonance |
-| | Detune Blend | `68%` | Gives prominence to the center root pitch |
+| | Detune | `0.24` | Musical shimmer without dissonance |
+| | Detune Blend | `100%` | Equal volume distribution across voices |
 | | Unison Width | `100%` | Maximum stereo dispersion |
 | | Phase / Rand | Phase: `180°`, Rand: `100%` | Eliminates attack click; full analog drift |
-| | Warp Mode | `FM (from B)` | Modulated by LFO 3 |
-| | Warp Knob | `8%` | Glassy overtone bloom |
-| **Osc B** | Wavetable | *Sin-Harmonics* or *Vocal Morph* | Octave shifted air layer |
+| | Level | `60% (0.595)` | Headroom preservation / prevents clipping |
+| | Warp Mode | `Off / Pure Subtractive` | Natural analog character |
+| **Osc B** | Wavetable | *Sin-Harmonics* or *Vocal Morph* | Octave shifted air layer (+12 st) |
 | | Octave / Pitch | `+1 Octave (+12 st)` | Sits above Osc A in the frequency spectrum |
 | | Unison Voices | `5 Voices` | Lighter unison for high shimmer |
-| | Detune | `0.14` | Tighter detune to avoid high-frequency beating |
-| | Level | `0%` (or `15%`) | Used primarily as the FM modulator for Osc A |
+| | Detune | `0.16` | Tighter detune to avoid high-frequency beating |
+| | Level | `38.5%` | Subtle crystalline canopy shimmer (lowered by 30%) |
+| **Osc C** | Wavetable | *Resonant Spectral / Warm Formant* | Atmospheric mid-harmonic body (0 st) |
+| | Octave / Pitch | `0 st` | Bridges fundamental body (Osc A) and canopy (Osc B) |
+| | Unison Voices | `7 Voices` | Rich stereophonic presence |
+| | Detune | `0.20` | Chorused lush stereo spread |
+| | Level | `49%` | Controlled body presence in the mix (lowered by 30%) |
 | **Sub Osc** | Shape | Sine | Sub-bass anchor |
 | | Octave | `-1 Octave (-12 st)` | Deep fundamental tone |
+| | Level | `31.5%` | Clean low end anchor (lowered by 30%) |
 | | Direct Out | `OFF` | Routes through main filter for cohesive cutoff |
 | **Noise Osc**| Sample | *Vinyl 1* / *Tape Air* / *Rain Field* | Organic acoustic glue |
-| | Level | `18%` | Subtly beneath the mix; textured floor |
+| | Level | `11.2%` | Subtly beneath the mix; textured floor (lowered by 30%) |
 | | Keytrack | `OFF` | Consistent natural resonance across all notes |
 
 ---
@@ -340,37 +347,46 @@ import time
 from soundscape.host_client import HostClient
 
 def apply_lush_soundscape_profile(client: HostClient):
-    print("🌊 Applying Lush Soundscape synthesis parameters to Serum 2...")
+    print("🌊 Applying Ambient Drone Soundscape synthesis parameters to Serum 2...")
     
-    # 1. Multi-voice Unison & Width
-    client.set_param("A Unison", 0.6)       # ~9 voices
-    client.set_param("A Uni Detune", 0.22)  # Optimal detune window
-    client.set_param("A Uni Width", 1.0)    # Maximum stereo spread
-    client.set_param("A Level", 0.75)
+    # 1. Multi-voice Unison & Ultra-Wide Width
+    client.set_param("A Unison", 0.85)       # 14 voices (Massive Unison)
+    client.set_param("A Uni Detune", 0.32)   # Wide, warm chorus spread
+    client.set_param("A Uni Blend", 0.72)    # Fundamental anchor with outer detuned wings
+    client.set_param("A Uni Width", 1.0)     # Maximum 180° stereo field
+    client.set_param("A Uni WT Pos", 0.70)   # Spread wavetable positions across voices
+    client.set_param("A Level", 0.55)
     
-    # 2. Filter Respiration & Warmth
+    # 2. High-Cut Filter Respiration & Binaural Warmth
     client.set_param("Filter 1 On", 1.0)
-    client.set_param("Filter 1 Freq", 0.50) # Warm lowpass cutoff
-    client.set_param("Filter 1 Res", 0.18)  # Subtle resonance
+    client.set_param("Filter 1 Type", 0.009345794) # Warm Ladder Low-Pass
+    client.set_param("Filter 1 Freq", 0.28)  # Warm high-cut cutoff (~280-350 Hz)
+    client.set_param("Filter 1 Res", 0.16)   # Smooth resonance
+    client.set_param("Filter 1 Drive", 0.14) # Analog saturation
+    client.set_param("Filter 1 Stereo", 0.65)# Binaural cutoff offset between ears
     
-    # 3. Spatial Macros
-    client.set_macro(1, 0.20)  # Low tension / open warmth
-    client.set_macro(3, 0.75)  # Cavernous Reverb & Delay bloom
+    # 3. Spatial Macros & Amp Envelope
+    client.set_param("Env 1 Attack", 0.65)   # 2.8s majestic swell
+    client.set_param("Env 1 Release", 0.76)  # 7.5s cavernous dissolve
+    client.set_macro(1, 0.10)  # Calm tension
+    client.set_macro(2, 0.40)  # Timbral center
+    client.set_macro(3, 0.90)  # Cavernous Reverb bloom
+    client.set_macro(4, 0.62)  # Ping-Pong Delay wash
     
-    # 4. Trigger an open, lush Lydian chord spread across 3 octaves
-    # C2 (36), G2 (43), C3 (48), E3 (52), B3 (59), D4 (62), G4 (67)
-    open_chord = [36, 43, 48, 52, 59, 62, 67]
-    for note in open_chord:
-        client.note_on(note, velocity=70)
+    # 4. Trigger continuous root pedal drone + open modal drone harmonies
+    # C2 (36), G2 (43), C3 (48), G3 (55), D4 (62), E4 (64), F#4 (66), B4 (71), D5 (74)
+    drone_chord = [36, 43, 48, 55, 62, 64, 66, 71, 74]
+    for note in drone_chord:
+        client.note_on(note, velocity=76)
         time.sleep(0.04) # Humanized strum entry
         
-    print("✨ Lush soundscape active. Listening to non-repeating polyrhythmic wash...")
+    print("✨ Ambient drone soundscape active. Listening to non-repeating polyrhythmic wash...")
 
 if __name__ == "__main__":
     client = HostClient()
     if client.connect():
         apply_lush_soundscape_profile(client)
-        time.sleep(10.0)
+        time.sleep(15.0)
         client.all_off()
         client.close()
 ```
@@ -379,10 +395,9 @@ if __name__ == "__main__":
 
 ## Summary Checklist for Soundscape Designers
 
-- [x] **Voices**: 7 to 9 unison voices with balanced `Blend` (60–75%) so the root pitch stays anchored.
-- [x] **Phase**: `Rand = 100%` on all oscillators to prevent transient attack clicking and comb filtering.
-- [x] **Modulation**: LFOs in **Hz mode** (free-running, `Retrig OFF`) at **coprime / prime rates** ($0.07\text{ Hz}$, $0.11\text{ Hz}$, $0.17\text{ Hz}$, $0.23\text{ Hz}$) for non-repeating evolutionary drift.
-- [x] **Warp**: Light Phase Mod / FM from B modulated by slow LFOs for organic harmonic blooming.
-- [x] **FX Chain**: Order matters — `Saturation -> Hyper/Dimension -> Chorus -> EQ (Dip 350 Hz) -> Delay (Filtered) -> Reverb (Pre-delayed) -> Multiband Compression`.
-- [x] **Voicing**: Open Drop-2 / Drop-2-and-4 voicings spanning 3 octaves with long attack (1.8s) and release (4.5s) envelopes.
+- [x] **Voices**: 10 to 14 unison voices on primary oscillators with weighted `Blend` (70–75%) and `Uni WT Pos` spread (0.70) so every unison voice occupies a unique harmonic slice.
+- [x] **Phase**: `Rand = 100%` on all oscillators to ensure free-running analog voice card dynamics without transient clicks.
+- [x] **High-Cut Filtering**: Steep ladder lowpass filter sitting warm between 250 Hz and 380 Hz (`Filter 1 Freq` 0.22 – 0.34) with binaural stereo offset (`Filter 1 Stereo` 0.65) to eliminate digital high-frequency harshness.
+- [x] **Continuous Modulations**: Polyrhythmic coprime LFOs mapped to filter cutoff breathing (0.027 Hz & 0.013 Hz), stereo spread wander (0.019 Hz), wavetable morphing (0.019 Hz, 0.029 Hz, 0.013 Hz), and analog tape pitch flutter ($\pm 1.5$ cents).
+- [x] **Drone Voicing**: Anchored fundamental root and fifth pedal tones (C2, G2) held continuously, underneath open-spaced modal extensions dissolving slowly on 14–20s breathing cycles.
 

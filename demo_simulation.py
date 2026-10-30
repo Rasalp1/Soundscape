@@ -31,13 +31,21 @@ def run_vertical_layer_demo():
     print("🎮 ADAPTIVE AUDIO: VERTICAL LAYERING DEMO")
     print("=" * 68)
 
-    # 1. Idle: Only Layer 1 (Ground) is active
-    print("\n[Phase 1: PEACE] Only Layer 1 (Harmonic Bed) is audible.")
-    print("   • Layer 1 (Ground): 100% (Warm, lush, breathing with 0.07Hz LFO)")
-    print("   • Layer 2 (Flow Arp): 0% (Silent)")
-    print("   • Layer 3 (Threat Layer): 0% (Silent)")
-    conductor.handle_event({"type": "session_start", "session_id": "vertical-demo"})
-    time.sleep(7.5)
+    # 1. Session Startup Stinger
+    print("\n[Phase 1: SESSION STARTUP] Rising greeting progression...")
+    conductor.handle_event({"type": "session_start", "agent": "Claude Code", "session_id": "vertical-demo"})
+    time.sleep(4.0)
+
+    # 1b. User Prompt Intake Stinger
+    print("\n[Phase 1b: USER CHAT PROMPT] User sends instructions...")
+    print("   • Crisp crystalline prompt intake chime triggers...")
+    conductor.handle_event({
+        "type": "user_prompt",
+        "agent": "Claude Code",
+        "session_id": "vertical-demo",
+        "text": "Refactor audio engine into 4 vertical adaptive layers"
+    })
+    time.sleep(2.5)
 
     # 2. Activity: Layer 2 crossfades in
     print("\n[Phase 2: FLOW LAYER EMERGES] Agent begins rapid code generation...")
@@ -91,9 +99,15 @@ def run_vertical_layer_demo():
         "is_error": False,
         "is_success": True
     })
-    time.sleep(7.5)
+    time.sleep(4.0)
 
-    print("\n[Phase 6] Session complete. Returning to peaceful ambient rest.")
+    # 5b. Agent Answer Complete Stinger
+    print("\n[Phase 5b: ANSWER COMPLETE] Agent finishes generation and presents results...")
+    print("   • Major 9th resolving cadence bloom triggers...")
+    conductor.handle_event({"type": "answer_complete", "agent": "Claude Code", "session_id": "vertical-demo"})
+    time.sleep(4.0)
+
+    print("\n[Phase 6: SESSION TERMINATION] Session complete. Returning to peaceful ambient rest.")
     conductor.handle_event({"type": "session_end", "session_id": "vertical-demo"})
     time.sleep(3.0)
 
