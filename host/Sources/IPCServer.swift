@@ -136,16 +136,23 @@ public class IPCServer {
             return
         }
         
-        let channel = UInt8(json["channel"] as? Int ?? 0)
+        let channel = UInt8(clamping: max(0, min(2, json["channel"] as? Int ?? 0)))
         
         switch cmd {
         case "set_param":
             if let name = json["name"] as? String, let val = json["value"] as? Double {
-                let ok = AudioEngineManager.shared.setParameter(name: name, value: Float(val))
+                let ok = AudioEngineManager.shared.setParameter(name: name, value: Float(val), layer: Int(channel))
                 if json["reply"] as? Bool == true {
-                    let reply = "{\"status\": \"\(ok ? "ok" : "param_not_found")\", \"name\": \"\(name)\"}\n"
+                    let object: [String: Any] = ["name": name, "value": ok ? 1 : 0]
+                    let reply = String(data: try! JSONSerialization.data(withJSONObject: object), encoding: .utf8)! + "\n"
                     reply.withCString { _ = write(clientFd, $0, strlen($0)) }
                 }
+            }
+        case "load_state":
+            if let path = json["path"] as? String {
+                let ok = AudioEngineManager.shared.loadState(path: path, layer: Int(channel))
+                let reply = "{\"name\":\"load_state\",\"value\":\(ok ? 1 : 0)}\n"
+                reply.withCString { _ = write(clientFd, $0, strlen($0)) }
             }
         case "set_fx":
             let rev = Float(json["reverb"] as? Double ?? 0.5)
@@ -163,16 +170,16 @@ public class IPCServer {
             }
         case "note_on":
             if let note = json["note"] as? Int, let velocity = json["velocity"] as? Int {
-                AudioEngineManager.shared.noteOn(note: UInt8(note), velocity: UInt8(velocity), channel: channel)
+                AudioEngineManager.shared.noteOn(note: UInt8(clamping: max(0, min(127, note))), velocity: UInt8(clamping: max(0, min(127, velocity))), channel: channel)
             }
         case "note_off":
             if let note = json["note"] as? Int {
-                let vel = UInt8(json["velocity"] as? Int ?? 0)
-                AudioEngineManager.shared.noteOff(note: UInt8(note), velocity: vel, channel: channel)
+                let vel = UInt8(clamping: max(0, min(127, json["velocity"] as? Int ?? 0)))
+                AudioEngineManager.shared.noteOff(note: UInt8(clamping: max(0, min(127, note))), velocity: vel, channel: channel)
             }
         case "cc":
             if let controller = json["controller"] as? Int, let value = json["value"] as? Int {
-                AudioEngineManager.shared.controlChange(controller: UInt8(controller), value: UInt8(value), channel: channel)
+                AudioEngineManager.shared.controlChange(controller: UInt8(clamping: max(0, min(127, controller))), value: UInt8(clamping: max(0, min(127, value))), channel: channel)
             }
         case "macro":
             if let index = json["index"] as? Int, let value = json["value"] as? Double {

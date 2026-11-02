@@ -34,3 +34,6 @@ Icon
 .env
 .env.local
 .env.*.local
+
+# Reproducible offline audition score
+config/preview.json

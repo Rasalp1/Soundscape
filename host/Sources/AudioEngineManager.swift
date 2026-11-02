@@ -28,6 +28,11 @@ public class AudioEngineManager: NSObject {
     
     private let engine = AVAudioEngine()
     private var serumAudioUnit: AVAudioUnit?
+    private var voices: [AVAudioUnit] = []
+    private var voiceParameters: [[String: AUParameter]] = []
+    private let outputGain = AVAudioMixerNode()
+    private let space = AVAudioUnitReverb()
+    private let echo = AVAudioUnitDelay()
     private var pluginWindow: NSWindow?
     private var pluginViewController: NSViewController?
     private var isMuted = false
@@ -80,6 +85,7 @@ public class AudioEngineManager: NSObject {
             
             self.serumAudioUnit = unit
             self.engine.attach(unit)
+            self.voices = [unit]
             self.engine.connect(unit, to: self.engine.mainMixerNode, format: nil)
             
             // Index the parameter tree and install real-time UI interaction listeners
@@ -99,7 +105,7 @@ public class AudioEngineManager: NSObject {
             
             do {
                 try self.engine.start()
-                self.savedVolume = self.engine.mainMixerNode.outputVolume
+                self.savedVolume = 1.0
                 
                 // Automatically adapt when user switches audio devices or sample rate changes
                 NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: self.engine, queue: .main) { [weak self] _ in
@@ -115,25 +121,86 @@ public class AudioEngineManager: NSObject {
                     }
                 }
                 
-                completion(true, "Loaded \(pluginName) and started AVAudioEngine")
+                self.voiceParameters = [self.parameterMap]
+                self.loadAdditionalVoices(desc: desc, completion: completion)
             } catch {
                 completion(false, "Failed to start AVAudioEngine: \(error.localizedDescription)")
             }
         }
     }
     
+    // Each MIDI channel owns a separate patch and envelope. Serum is not multitimbral.
+    private func loadAdditionalVoices(desc: AudioComponentDescription, completion: @escaping (Bool, String) -> Void) {
+        if voices.count == 3 {
+            engine.stop()
+            engine.attach(echo)
+            engine.attach(space)
+            engine.attach(outputGain)
+            echo.delayTime = 0.43
+            echo.feedback = 28
+            echo.lowPassCutoff = 4200
+            echo.wetDryMix = 12
+            space.loadFactoryPreset(.largeHall)
+            space.wetDryMix = 24
+            engine.disconnectNodeOutput(engine.mainMixerNode)
+            engine.connect(engine.mainMixerNode, to: echo, format: nil)
+            engine.connect(echo, to: space, format: nil)
+            engine.connect(space, to: outputGain, format: nil)
+            engine.connect(outputGain, to: engine.outputNode, format: nil)
+            do { try engine.start(); completion(true, "Loaded three Serum 2 voices and spatial bus") }
+            catch { completion(false, error.localizedDescription) }
+            return
+        }
+        AVAudioUnit.instantiate(with: desc, options: .loadInProcess) { [weak self] unit, error in
+            guard let self = self, let unit = unit else {
+                completion(false, "Could not load Serum layer: \(String(describing: error))")
+                return
+            }
+            self.engine.attach(unit)
+            self.engine.connect(unit, to: self.engine.mainMixerNode, format: nil)
+            self.voices.append(unit)
+            var parameters: [String: AUParameter] = [:]
+            for p in unit.auAudioUnit.parameterTree?.allParameters ?? [] {
+                parameters[p.displayName.lowercased()] = p
+            }
+            self.voiceParameters.append(parameters)
+            self.loadAdditionalVoices(desc: desc, completion: completion)
+        }
+    }
+
+    public var isReady: Bool { voices.count == 3 && engine.isRunning }
+
+    public func loadState(path: String, layer: Int) -> Bool {
+        guard voices.indices.contains(layer),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let state = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
+        // Refuse the private state adapter on unvalidated plugin versions.
+        guard let processor = voices[layer].auAudioUnit.fullState?["Processor State"] as? Data,
+              processor.count >= 17, processor.prefix(9) == Data("XferJson\0".utf8) else { return false }
+        let length = processor[9..<17].enumerated().reduce(UInt64(0)) { $0 | (UInt64($1.element) << ($1.offset * 8)) }
+        guard length <= UInt64(processor.count - 17),
+              let header = try? JSONSerialization.jsonObject(with: processor.subdata(in: 17..<(17 + Int(length)))) as? [String: Any],
+              header["productVersion"] as? String == "2.1.5" else {
+            print("Sound bank requires the validated Serum 2.1.5 state format")
+            return false
+        }
+        isProgrammaticUpdate = true
+        defer { isProgrammaticUpdate = false }
+        voices[layer].auAudioUnit.fullState = state
+        return true
+    }
+
     public func stop() {
-        allNotesOff()
+        for channel in UInt8(0)...UInt8(2) { allNotesOff(channel: channel) }
         engine.stop()
     }
     
     public func setMuted(_ muted: Bool) {
         isMuted = muted
         if muted {
-            allNotesOff()
-            engine.mainMixerNode.outputVolume = 0.0
+            outputGain.outputVolume = 0.0
         } else {
-            engine.mainMixerNode.outputVolume = savedVolume
+            outputGain.outputVolume = savedVolume
         }
     }
     
@@ -145,7 +212,7 @@ public class AudioEngineManager: NSObject {
         let clamped = max(0.0, min(1.0, volume))
         savedVolume = clamped
         if !isMuted {
-            engine.mainMixerNode.outputVolume = clamped
+            outputGain.outputVolume = clamped
         }
     }
     
@@ -155,9 +222,6 @@ public class AudioEngineManager: NSObject {
         let name = param.displayName
         let val = param.value
         
-        if name.lowercased() == "main vol" {
-            self.savedVolume = val
-        }
         
         let now = Date().timeIntervalSince1970
         let last = lastUserLogTime[name] ?? 0
@@ -176,111 +240,71 @@ public class AudioEngineManager: NSObject {
     // MARK: - Programmatic Parameter Control (Knobs, Sliders, Switches)
     
     @discardableResult
-    public func setParameter(name: String, value: Float) -> Bool {
+    public func setParameter(name: String, value: Float, layer: Int = 0) -> Bool {
+        guard value.isFinite, voiceParameters.indices.contains(layer),
+              let p = voiceParameters[layer][name.lowercased()] else { return false }
         isProgrammaticUpdate = true
         defer { isProgrammaticUpdate = false }
-        
-        guard let p = parameterMap[name.lowercased()] else {
-            // Try fuzzy match
-            if let match = parameterMap.first(where: { $0.key.contains(name.lowercased()) }) {
-                let clamped = max(match.value.minValue, min(match.value.maxValue, value))
-                match.value.value = clamped
-                return true
-            }
-            print("⚠️ Parameter not found: '\(name)'")
-            return false
-        }
-        let clamped = max(p.minValue, min(p.maxValue, value))
-        p.value = clamped
+        p.value = p.minValue + max(0, min(1, value)) * (p.maxValue - p.minValue)
         return true
     }
-    
+
     public func getParameter(name: String) -> Float? {
-        if let p = parameterMap[name.lowercased()] {
-            return p.value
-        }
-        return parameterMap.first(where: { $0.key.contains(name.lowercased()) })?.value.value
+        return parameterMap[name.lowercased()]?.value
     }
-    
+
     // MARK: - MIDI Routing
     
     public func noteOn(note: UInt8, velocity: UInt8, channel: UInt8 = 0) {
-        guard !isMuted, let unit = serumAudioUnit else { return }
+        guard voices.indices.contains(Int(channel)) else { return }
+        let unit = voices[Int(channel)]
         let status = UInt32(0x90 | (channel & 0x0F))
         MusicDeviceMIDIEvent(unit.audioUnit, status, UInt32(note), UInt32(velocity), 0)
-        if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
-            var bytes: [UInt8] = [UInt8(status), note, velocity]
-            schedule(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
-        }
+
     }
     
     public func noteOff(note: UInt8, velocity: UInt8 = 0, channel: UInt8 = 0) {
-        guard let unit = serumAudioUnit else { return }
+        guard voices.indices.contains(Int(channel)) else { return }
+        let unit = voices[Int(channel)]
         let status = UInt32(0x80 | (channel & 0x0F))
         MusicDeviceMIDIEvent(unit.audioUnit, status, UInt32(note), UInt32(velocity), 0)
-        if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
-            var bytes: [UInt8] = [UInt8(status), note, velocity]
-            schedule(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
-        }
+
     }
     
     public func controlChange(controller: UInt8, value: UInt8, channel: UInt8 = 0) {
-        guard let unit = serumAudioUnit else { return }
+        guard voices.indices.contains(Int(channel)) else { return }
+        let unit = voices[Int(channel)]
         let status = UInt32(0xB0 | (channel & 0x0F))
         MusicDeviceMIDIEvent(unit.audioUnit, status, UInt32(controller), UInt32(value), 0)
-        if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
-            var bytes: [UInt8] = [UInt8(status), controller, value]
-            schedule(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
-        }
+
     }
     
     public func setMacro(index: Int, normalizedValue: Float, channel: UInt8 = 0) {
-        // Direct parameter tree update for instant Macro control inside Serum 2
-        let macroName = "Macro \(index)"
-        _ = setParameter(name: macroName, value: normalizedValue)
-        
-        // Also send MIDI CC for dual compatibility
-        let val = UInt8(max(0, min(127, Int(normalizedValue * 127.0))))
-        let ccMap: [Int: [UInt8]] = [
-            1: [1, 20],
-            2: [2, 21],
-            3: [3, 22],
-            4: [4, 23]
-        ]
-        if let ccs = ccMap[index] {
-            for cc in ccs {
-                controlChange(controller: cc, value: val, channel: channel)
-            }
-        }
+        _ = setParameter(name: "Macro \(index)", value: normalizedValue, layer: Int(channel))
     }
-    
+
     public func setFX(reverbMix: Float, delayMix: Float) {
-        // Serum 2 internal FX are configured directly inside Serum 2 / via Macros
+        space.wetDryMix = max(0, min(0.45, reverbMix)) * 100
+        echo.wetDryMix = max(0, min(0.30, delayMix)) * 100
     }
-    
+
     public func pitchBend(value: UInt16, channel: UInt8 = 0) {
-        guard let unit = serumAudioUnit else { return }
+        guard voices.indices.contains(Int(channel)) else { return }
+        let unit = voices[Int(channel)]
         let status = UInt32(0xE0 | (channel & 0x0F))
         let lsb = UInt32(value & 0x7F)
         let msb = UInt32((value >> 7) & 0x7F)
         MusicDeviceMIDIEvent(unit.audioUnit, status, lsb, msb, 0)
-        if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
-            var bytes: [UInt8] = [UInt8(status), UInt8(lsb), UInt8(msb)]
-            schedule(AUEventSampleTimeImmediate, 0, bytes.count, &bytes)
-        }
+
     }
     
     public func allNotesOff(channel: UInt8 = 0) {
-        guard let unit = serumAudioUnit else { return }
+        guard voices.indices.contains(Int(channel)) else { return }
+        let unit = voices[Int(channel)]
         let status = UInt32(0xB0 | (channel & 0x0F))
         MusicDeviceMIDIEvent(unit.audioUnit, status, 123, 0, 0)
         MusicDeviceMIDIEvent(unit.audioUnit, status, 120, 0, 0)
-        if let schedule = unit.auAudioUnit.scheduleMIDIEventBlock {
-            var b1: [UInt8] = [UInt8(status), 123, 0]
-            var b2: [UInt8] = [UInt8(status), 120, 0]
-            schedule(AUEventSampleTimeImmediate, 0, b1.count, &b1)
-            schedule(AUEventSampleTimeImmediate, 0, b2.count, &b2)
-        }
+
     }
     
     // MARK: - Serum GUI Window

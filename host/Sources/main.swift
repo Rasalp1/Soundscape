@@ -9,12 +9,12 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         AudioEngineManager.shared.start { success, message in
             if success {
                 print("✅ \(message)")
+                IPCServer.shared.start()
             } else {
                 print("❌ \(message)")
             }
         }
         
-        IPCServer.shared.start()
         _ = MenuBarController.shared
         print("✅ Soundscape Host is running in macOS Menu Bar.")
     }

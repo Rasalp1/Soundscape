@@ -93,28 +93,39 @@ class HostClient:
             "channel": int(channel)
         })
 
-    def set_param(self, name: str, value: float) -> bool:
-        """Sets any internal Serum 2 parameter (Unison, WT Pos, Filter, etc.)"""
-        return self.send({
-            "cmd": "set_param",
-            "name": str(name),
-            "value": float(value)
-        })
+    def set_param(self, name: str, value: float, channel: int = 0, confirmed: bool = False) -> bool:
+        """Set an exact exposed AU parameter on role 0/1/2 using a normalized value.
 
-    def get_param(self, name: str, timeout: float = 0.5) -> Optional[float]:
-        """Queries the current value of a Serum 2 parameter"""
-        if not self.send({"cmd": "get_param", "name": str(name)}):
-            return None
+        confirmed=True waits for host acknowledgement; it does not validate audio.
+        """
+        command = {"cmd": "set_param", "channel": channel, "name": str(name),
+                   "value": float(value), "reply": confirmed}
+        if confirmed:
+            return self.request(command, name) == 1
+        return self.send(command)
+
+    def request(self, command, key, timeout=5.0):
         with self._reply_cond:
-            if name in self._replies:
-                return self._replies.pop(name).get("value")
-            if self._reply_cond.wait(timeout):
-                if name in self._replies:
-                    return self._replies.pop(name).get("value")
-        return None
+            self._replies.pop(key, None)
+            if not self.send(command):
+                return None
+            deadline = time.monotonic() + timeout
+            while key not in self._replies:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._reply_cond.wait(remaining)
+            return self._replies.pop(key).get("value")
+
+    def load_state(self, path, channel=0):
+        return self.request({"cmd": "load_state", "path": str(path),
+                             "channel": channel}, "load_state") == 1
+
+    def get_param(self, name: str, timeout: float = 0.5):
+        return self.request({"cmd": "get_param", "name": name}, name, timeout)
 
     def set_fx(self, reverb_mix: float, delay_mix: float) -> bool:
-        """Normalized 0.0 to 1.0 wet mix for spatial Reverb and Delay"""
+        """Set shared native host FX wet mix; host caps reverb at .45, delay at .30."""
         return self.send({
             "cmd": "set_fx",
             "reverb": float(max(0.0, min(1.0, reverb_mix))),
@@ -122,7 +133,7 @@ class HostClient:
         })
 
     def set_macro(self, index: int, value: float, channel: int = 0) -> bool:
-        """value is normalized 0.0 to 1.0"""
+        """Set a normalized Serum macro; current patches have no macro destinations."""
         return self.send({
             "cmd": "macro",
             "index": int(index),

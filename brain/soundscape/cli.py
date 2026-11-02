@@ -51,7 +51,7 @@ def cmd_start(args):
     
     print("\n🎵 Soundscape is LIVE!")
     print("   • Synth Engine: Serum 2 (Native AU via AVAudioEngine)")
-    print("   • Mode: Lush Soundscape Pad (9-Voice Detune, Coprime LFO Respiration)")
+    print("   • Mode: Aurora pad / Prism plucks / Root foundation")
     print("   • Listening to: Claude Code (~/.claude) & Codex (~/.codex)")
     print("   • Menu Bar Icon: Active in top macOS bar (Click to open Serum UI)")
     print("   • Press Ctrl+C to stop.\n")
@@ -102,7 +102,7 @@ def cmd_test_stingers(args):
     
     print("\n1. 🌟 SESSION STARTUP CUE")
     print("   • Triggered when a new agent session is launched.")
-    print("   • Rising chord progression greeting (Root -> 4th -> 5th -> Blooming Triad).")
+    print("   • Rising Prism greeting (root offsets +12, +19, +26 semitones).")
     conductor.handle_event({"type": "session_start", "agent": "Claude Code", "session_id": "test-session"})
     time.sleep(3.2)
     
@@ -114,13 +114,13 @@ def cmd_test_stingers(args):
     
     print("\n3. ✨ AGENT ANSWER COMPLETION CUE")
     print("   • Triggered when the agent completes streaming its response / finishes task.")
-    print("   • Major 9th resolving cadence bloom with lingering release.")
+    print("   • Prism resolution (+16, +23, +26, +31 semitones), over the continuing pad.")
     conductor.handle_event({"type": "answer_complete", "agent": "Claude Code", "session_id": "test-session"})
     time.sleep(3.5)
     
     print("\n4. 🛑 SESSION TERMINATION CUE")
     print("   • Triggered when a session exits or shuts down.")
-    print("   • Calming descending sunset cadence easing into peaceful silence.")
+    print("   • Descending Prism farewell (+24, +19, +14, +12); the ambient bed continues.")
     conductor.handle_event({"type": "session_end", "session_id": "test-session"})
     time.sleep(3.5)
     
@@ -194,13 +194,13 @@ def main():
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("start", help="Start the soundscape brain in foreground")
-    subparsers.add_parser("test-note", help="Send a test MIDI chord to Serum 2")
+    subparsers.add_parser("test-note", help="Send a MIDI chord to the current pad (does not initialize the sound bank)")
     subparsers.add_parser("test-stingers", help="Play all 4 lifecycle event stingers (Startup, Prompt, Complete, Termination)")
-    subparsers.add_parser("gui", help="Open the Serum 2 synth interface window")
+    subparsers.add_parser("gui", help="Open the Aurora pad instance of Serum 2")
     subparsers.add_parser("mute", help="Mute Soundscape audio")
     subparsers.add_parser("unmute", help="Unmute Soundscape audio")
 
-    svc_parser = subparsers.add_parser("service", help="Manage the 24/7 background LaunchAgent service")
+    svc_parser = subparsers.add_parser("service", help="Manage an already-installed Soundscape LaunchAgent")
     svc_parser.add_argument("action", choices=["status", "start", "stop", "restart", "logs"], default="status", nargs="?")
 
     args = parser.parse_args()
