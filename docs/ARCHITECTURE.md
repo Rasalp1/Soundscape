@@ -1,108 +1,101 @@
-# Sound engine architecture
+# Architecture and compatibility
 
-[README](../README.md) · [Sound-design reference](../Lush_Synthesizer_Soundscapes.md) · [Workflow](SOUND_DESIGN_WORKFLOW.md)
+[README](../README.md) · [Sound design](../Lush_Synthesizer_Soundscapes.md) · [Workflow](SOUND_DESIGN_WORKFLOW.md)
 
-## Runtime
+AgentWatcher polls local Claude Code/Codex JSONL files and feeds a bounded queue.
+The conductor uses one monotonic clock and a timed-action heap. Composer supplies
+stochastic harmony and phrases; a separate macro function supplies slow control
+signals. HostClient sends newline-delimited JSON to `/tmp/soundscape.sock`.
 
 ```mermaid
-flowchart TD
-    A[Claude Code and Codex JSONL files] --> W[AgentWatcher]
-    W --> Q[Bounded event queue]
-    Q --> C[Conductor: one monotonic scheduler]
-    C --> H[HostClient: newline JSON over Unix socket]
-    H --> I[Swift IPCServer]
-    I --> S[Three Serum 2 AU instances]
-    S --> F[Shared delay, hall reverb, output gain]
-    F --> O[CoreAudio output]
-    S --> U[Aurora GUI parameter notifications]
-    U --> H
+flowchart LR
+    W[Agent events] --> C[Conductor and Composer]
+    C --> I[Swift IPC host]
+    I --> A[Aurora: native LFOs, matrix, filters, FX]
+    I --> P[Prism: native LFOs, matrix, filters, FX]
+    I --> B[Root: native LFOs, matrix, filters, FX]
+    A --> M[Shared room and output gain]
+    P --> M
+    B --> M
 ```
 
-`AgentWatcher` polls local session files; the conductor does not call the coding
-agents themselves. Queue capacity is 256 events, with at most 32 drained per tick.
-Overflow events are dropped. The optional remote sentiment client is disabled
-for live scheduling. Local classification and event handling occur on the clock.
+## Timing and ownership
 
-The conductor uses `time.monotonic()`, a nominal 40 ms tick, and a heap of timed
-note actions. It is control-rate scheduling, not sample-accurate MIDI sequencing.
-Thread scheduling, IPC and plugin processing contribute latency. Status is sent
-at approximately 2 Hz. Counts keyed by `(layer, note)` prevent an overlapping
-pluck/cue from releasing another owner's note. Identical overlapping notes are
-shared rather than retriggered. Stop cancels future actions, joins the clock and
-sends all-notes-off/all-sound-off to each instance.
+The Python clock is nominally 25 Hz, with up to 32 events drained per tick from
+a 256-event queue. Overflow telemetry is dropped. It is not sample-accurate MIDI
+scheduling. Native LFO processing lives inside Serum and does not depend on this
+control-rate tick. Status is sent at approximately 2 Hz.
 
-## Startup and protocol
+Held-note ownership is keyed by `(instance, pitch)`. Common pad tones sustain;
+overlapping plucks/cues share a note until all owners release it. Manual parameter
+ownership is also per instance. AU parameter observer originator tokens exclude
+our writes from UI notifications, rather than relying on a short-lived KVO flag.
+Each instance retains its own window and view controller. Repeated open requests
+reuse the window; concurrent pending requests are coalesced.
 
-The Swift app instantiates three Serum units, connects the spatial chain and
-starts the engine before opening `/tmp/soundscape.sock`. The Python conductor
-then loads one generated AU state per instance and sends acknowledged patch
-parameter writes. Only after initialization succeeds does it start scheduling.
+## Startup, connection and commands
 
-| Command | Meaning |
+The host creates all three units and output routing before opening its socket.
+The conductor requires protocol version 2, loads each bank state, waits for exact
+parameter-write acknowledgements, then starts scheduling. Host version mismatch
+fails explicitly. Socket writes are serialized; a dropped established connection
+does not silently reconnect to an unconfigured INIT synth. The conductor exits
+on failed automation delivery so a fresh start can reload its bank.
+
+| Command | Behaviour |
 |---|---|
-| `load_state` | Load `.aupreset` path into channel/instance 0, 1 or 2; reply indicates state assignment accepted |
-| `set_param` | Exact display-name lookup; normalized value; optional acknowledgement |
-| `get_param` | Read a parameter from Aurora, the primary instance |
-| `note_on`, `note_off`, `cc`, `all_off` | Dispatch MIDI to the selected instance using the AUv2 API |
-| `set_fx` | Set shared host reverb and delay wet mix |
-| `macro` | Set a Serum macro control; authored patches do not assign macro destinations |
-| `set_volume`, `mute` | Control the final host output gain |
-| `open_gui` | Show Aurora's plugin UI |
-| `status` | Update menu-bar telemetry |
+| `ping` | Protocol version 2 and Serum identity |
+| `inspect` | Instance names, window titles/visibility, mute state |
+| `load_state` | Assign AU state to selected instance; check plugin state version |
+| `set_param`, `get_param` | Exact parameter name on selected instance; writes normalized |
+| `macro` | Set a mapped macro; canonical names resolve through stable AU addresses |
+| `note_on`, `note_off`, `cc`, `all_off` | One AUv2 MIDI path into selected instance |
+| `set_fx` | Shared host room wet mix; independent of internal Serum racks |
+| `open_gui` | Open selected instance's window |
+| `set_volume`, `mute` | Final output gain |
+| `status` | Menu-bar telemetry |
 
-`channel` defaults to 0. The host clamps incoming channel selectors to 0–2.
-Parameter setters scale normalized input to the AU parameter's declared range.
-The captured installed inventory currently uses 0–1 ranges for authored controls.
-Initialization acknowledgements detect absent controls; they do not measure the
-resulting audio or prove all referenced files loaded. The offline render and
-missing-file diagnostics provide additional checks.
+The protocol's `channel` selects 0/Aurora, 1/Prism or 2/Root; default is 0.
+`param_changed` notifications include the channel. The socket is restricted to
+the current user. This is a local protocol, not a remote service API.
 
-UI changes from the primary instance are broadcast as `param_changed`. The
-conductor stops automating the reported pad parameter. `get_param` and GUI
-notifications do not expose all three instruments. The menu's “Blended Symphony” /
-“Focus Active Agent” switch currently changes its label only; it does not alter
-conductor routing or agent selection.
+The menu's legacy “Blended Symphony / Focus Active Agent” switch changes a label
+only; it does not alter conductor agent routing.
 
-## Sound-bank format and compatibility
+## State authoring
 
-`config/serum-init.aupreset` is a captured INIT AU state, not a factory sound.
-`config/serum-parameters.json` records 2,622 parameters from the installed Serum
-2.1.5 AU. Neither file is regenerated by the normal build.
+The captured `config/serum-init.aupreset` and `serum-parameters.json` come from
+Serum 2.1.5. `tools/serum_state.py` reads/writes the observed XferJson envelope,
+zstd-compressed CBOR and hash. Unsupported CBOR forms are rejected rather than
+silently discarded. `native_patch.py` defines original LFO curves, matrix routes,
+macro names, filter type and internal FX using observed schema fields.
 
-`tools/build_sound_bank.py` generates original WAV tables, decompresses the INIT
-processor state with `zstd`, replaces its wavetable paths and sample counts,
-updates the state hash, and recompresses it into Aurora/Prism/Root `.aupreset`
-files. The code assumes the observed XferJson / compressed CBOR layout; it is not
-a general preset editor. The controller state and other INIT content remain.
-Patch settings are subsequently applied by Python, not baked into these states.
+The builder generates original harmonic WAV tables, sets wavetable references
+and sample counts, configures native processor/controller state, and writes three
+AU presets. The conductor subsequently applies normalized oscillator/envelope
+settings. These files therefore contain native modulation and effects but still
+need the patch configuration to reproduce the complete authored instrument.
 
-Both the template and runtime processor-state version are checked against 2.1.5.
-This is a private, version-specific integration, not an official Serum scripting
-SDK. A plugin update requires fresh inspection and validation; do not bypass the
-guard just to make initialization pass. Table references are relative to
-`/Library/Audio/Presets/Xfer Records/Serum 2 Presets/Tables`, so rebuilding is
-required after relocating the checkout. A nonstandard library location requires
-updating the builder's base path and verifying load diagnostics.
+This is a private **Serum 2.1.5-specific** state adapter, not an official scripting
+SDK. Both template and runtime plugin versions are checked. The library base path
+is `/Library/Audio/Presets/Xfer Records/Serum 2 Presets/Tables`; references depend
+on checkout location. Rebuild after moving it. A plugin upgrade or different
+library location requires fresh validation, not simply removing the guard.
 
-The host uses Serum's **AU instrument**, not VST3. `.aupreset` is AU host state,
-not `.SerumPreset` or a VST preset. Original WAV tables can be imported in other
-Serum formats, but that does not transfer the conductor, native effects or
-multi-instance routing. No VST3 host, audio-rate code injection or custom DSP
-module inside Serum is implemented.
+AU state is not a native `.SerumPreset` or VST preset. The project hosts AU,
+not VST3. WAVs can be imported separately, but do not include host composition,
+macro automation or the three-instance routing.
 
-## Offline audition and remaining limits
+## Validation boundaries
 
-`tools/preview_plan.py` creates an explicit score from the shared patch and
-modulation functions. `tools/render_preview.swift` loads three isolated AU
-instances and renders it without playing through the audio device. Its score
-uses fixed 8 s chord sections and fixed 14% delay / 27% reverb wet mixes. It does
-not run the event watcher, live scheduler, manual-control path or live FX curve.
-The last seconds capture release/effect tails; the 32 s file may still truncate
-very long residual decay.
+The regression suite covers control bounds, native state contents/round trips,
+voice ownership, common tones, shutdown, fresh seeds, replay, harmonic/phrase
+variation, instance-scoped manual control and rejection of outdated hosts.
+`check_native_motion.py` renders a held note without external automation and
+compares native LFO routes on/off. The ordinary preview uses seed 191 and fixed
+8 s audition sections, plus shared-room mixes of 2% delay / 8% reverb.
 
-Seven regression tests cover parameter inventory compatibility, modulation
-bounds/continuity, shared-note release, common-tone transposition, shutdown,
-failed initialization and wavetable properties. Neither these tests nor the
-short render establish realtime CPU performance, long-session reliability,
-subjective quality, reconnect recovery or watcher completeness. Measured results
-for the checked-in preview are recorded in [AUDIT.md](../AUDIT.md).
+The renderer finalizes WAV headers before reporting success and checks sample
+peaks, silence, finite samples and rendering progress. Sample peak is not a
+true-peak/intersample measurement; RMS is not LUFS. These checks do not establish
+subjective quality, long-running CPU reliability, or complete watcher coverage.

@@ -29,6 +29,7 @@ ENV/
 .LSOverride
 Icon
 ._*
+bin/Soundscape.app/Contents/_CodeSignature/
 
 # Environment / Local Secrets
 .env

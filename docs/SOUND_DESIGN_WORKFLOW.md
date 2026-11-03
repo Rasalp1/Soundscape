@@ -1,118 +1,117 @@
 # Author, build and audition
 
-[README](../README.md) · [Sound-design reference](../Lush_Synthesizer_Soundscapes.md) · [Architecture](ARCHITECTURE.md)
+[README](../README.md) · [Sound design](../Lush_Synthesizer_Soundscapes.md) · [Architecture](ARCHITECTURE.md)
 
-## Prerequisites
+## Editing surfaces
 
-Use macOS with Xcode command-line tools, Python 3.10+, `zstd`, `rtk` (used by the
-build script), and a licensed Serum 2.1.5 AU registered on the machine. The
-expected component is `/Library/Audio/Plug-Ins/Components/Serum2.component`.
-No Python third-party packages are required for the bank generator, preview
-score or regression suite. Serum authorization must already work locally.
-
-## Choose the editing surface
-
-| Change | Edit | Rebuild / restart needed |
+| Change | Source | Apply |
 |---|---|---|
-| Partial amplitudes, formant motion, frame count or waveform normalization | `tools/build_sound_bank.py` | Regenerate bank, then start a fresh conductor |
-| Oscillator levels, unison, envelopes or initial filter | `brain/soundscape/sound_design.py:patch` | Start a fresh conductor |
-| Wavetable scans, pitch drift, pan, tension response | `brain/soundscape/sound_design.py:modulation` | Start a fresh conductor |
-| Voicings, motif, note density, cue notes or smoothing | `brain/soundscape/conductor.py` | Start a fresh conductor |
-| Delay time/feedback, reverb type, graph or MIDI routing | `host/Sources/AudioEngineManager.swift` | Recompile and relaunch host, then conductor |
-| Offline audition score / fixed effects settings | `tools/preview_plan.py` / `tools/render_preview.swift` | Regenerate score / rerender |
+| Original harmonic spectra | `tools/build_sound_bank.py` | Rebuild bank; fresh conductor |
+| Native LFO shapes/rates, matrix, named macros, filter type, Serum FX | `tools/native_patch.py` | Rebuild bank; fresh conductor |
+| Oscillator/envelope settings | `brain/soundscape/sound_design.py:patch` | Fresh conductor |
+| Slow macro gestures | `brain/soundscape/sound_design.py:modulation` | Fresh conductor |
+| Generative harmony and phrases | `brain/soundscape/composer.py` | Fresh conductor |
+| Events, cue gestures, scheduling | `brain/soundscape/conductor.py` | Fresh conductor |
+| Windows, MIDI, host room, protocol | `host/Sources/` | Recompile, sign, quit/relaunch host and conductor |
+| Audition score | `tools/preview_plan.py` | Regenerate score and render |
 
-Keep reusable patch settings in `sound_design.py`, not copied into demo scripts.
-Use exact names from `config/serum-parameters.json`. Envelope values are
-normalized controls; verify timing by ear or measurement rather than relabelling
-a number as seconds. Internal macros have no assigned destinations in this bank.
+Keep patch recipes shared between demos and the conductor. Normalized AU values
+and native-state plain units are different representations. Macro names may change
+visually; automation resolves `Macro 1`–`Macro 8` through their stable AU addresses.
 
-## Build and launch
+## Build and replace running code
 
-From the repository root:
+Requirements: macOS, Xcode command-line tools, Python 3.10+, `zstd`, `rtk`, and a
+licensed/registered Serum 2.1.5 AU. No additional Python packages are required.
 
 ```bash
 bash tools/build.sh
 ```
 
-The build writes the three WAV tables, their local AU states, `bin/soundscape-host`
-and `bin/Soundscape.app/Contents/MacOS/soundscape-host`. It does not replace an
-already-running process, restart the service or generate a new preview.
+This generates WAVs and local AU states, builds both host executables, then ad-hoc
+signs `bin/Soundscape.app`. Signing the bundle after copying the executable is
+required; an invalid signature can make macOS kill the host at launch.
 
-For a clean live audition:
+1. Stop the current foreground conductor with Ctrl+C, or run
+   `./soundscape service stop` for an existing LaunchAgent.
+2. Quit the menu-bar host using **Quit Soundscape**.
+3. Start `./soundscape start` or `./soundscape service start`.
+4. Open `./soundscape gui pad`, `gui plucks`, and `gui bass` as needed.
 
-1. If using the existing LaunchAgent, run `./soundscape service stop`. For a
-   foreground conductor, press Ctrl+C in its terminal.
-2. Choose **Quit Soundscape** from the menu-bar host before relaunching a rebuilt
-   binary. Stopping the Python service alone may leave the host running.
-3. Run `./soundscape start`, or `./soundscape service start` for an already-installed
-   LaunchAgent. Use only one conductor/demo at a time on the shared socket.
-4. Use `./soundscape gui` to inspect Aurora, and `./soundscape mute` / `unmute` to
-   control playback. Muting does not stop the arrangement or reduce synthesis work.
+Only one conductor or audible demo should run on the shared socket. Service
+commands manage an existing `~/Library/LaunchAgents/com.soundscape.engine.plist`;
+they do not install it. A service restart alone does not guarantee the host was
+replaced. Startup rejects the old protocol instead of silently sending new
+commands to it. On a lost host connection, restart to reload the bank.
 
-Service commands manage `~/Library/LaunchAgents/com.soundscape.engine.plist`;
-this repository does not install that file. `service restart` restarts the service,
-not necessarily an existing host. `service status` and `service logs` inspect it.
-
-## Automated checks and offline preview
+## Verify movement and sound
 
 ```bash
 python3 -m unittest discover -s tests -v
 python3 tools/preview_plan.py
 swift -module-cache-path /tmp/soundscape-swift-cache tools/render_preview.swift
+python3 tools/check_native_motion.py
 ```
 
-The score is generated into ignored `config/preview.json`. The renderer overwrites
-`assets/Soundscape-preview.wav`: 32 s, stereo, 44.1 kHz float audio through actual
-Serum instances and native effects. It rejects silence, sample peaks at or above
-1.0, non-finite audio and a stalled offline renderer. Reported RMS is full-file
-RMS, not LUFS; the peak check is sample peak, not an intersample true-peak test.
-The existing preview measured approximately −6.8 dBFS peak and −22.3 dBFS RMS.
+The ordinary preview writes `assets/Soundscape-preview.wav`. It uses a fixed
+explicit composer seed for a repeatable musical comparison, unlike live startup.
+The native-motion test creates temporary held-note renders with all external
+parameter automation absent. It disables only the LFO-linked matrix routes for
+the control render, keeping static macro mappings and effects settings the same. The isolated control
+disables B/C and random A phase; modulation slots are discovered from the generated
+state so new LFO routes cannot accidentally remain active in the control.
 
-A sandbox may prevent access to the registered AU; run the render in an environment
-permitted to load the installed plugin. Missing-file messages are failures to
-investigate even if Serum produces fallback audio. A successful AU state assignment
-alone does not prove the intended wavetable is sounding.
+Check native LFO and matrix indicators inside each Serum window, plus moving
+Motion/Colour/Space/Air macros. A base WT-position knob staying still is expected
+when its motion comes from an internal modulation route. Native movement continues
+when you manually hold a macro at a chosen value. Setting Motion to zero removes
+all its LFO-linked contributions, while other patch processing remains.
 
-Listen to both calm and active sections, including chord departures and release
-tails. Compare changes at similar perceived level. Check mono compatibility,
-low-frequency clarity and whether increasing activity adds detail without masking
-the pad. Follow with a longer live session to inspect dropouts, CPU use and fatigue.
-No limiter is inserted automatically; preserve headroom when adding voices or gain.
+The renderer uses isolated AU instances and does not change the running host or
+play through the speakers. The OS must permit loading the installed plugin.
+Missing-wavetable messages require investigation even if fallback audio appears.
+A successful state assignment alone is not an acoustic test.
 
-## Live examples
+Listen for spectral movement, independent pluck transients, changing register and
+phrase contours, smooth chord departures, stable bass and clear stereo space.
+Check mono compatibility and several minutes of realtime CPU/dropout behaviour.
+No output limiter is inserted; preserve headroom when editing gains or feedback.
 
-Stop an existing conductor/service before running these examples. They configure
-the shared host and play audible audio:
+## Audible examples and controls
+
+With an existing conductor stopped:
 
 ```bash
-python3 test_lush_soundscape.py   # Current three-voice ambient arrangement
-python3 test_sound_design.py     # Audition each authored patch separately
-python3 demo_simulation.py       # Synthetic agent events through the conductor
-./soundscape test-stingers       # Four lifecycle cue examples
+python3 test_lush_soundscape.py
+python3 test_sound_design.py
+python3 demo_simulation.py
+./soundscape test-stingers
 ```
 
-The root-level `test_*.py` files are interactive demos, not assertions. The automated
-suite lives in `tests/`. `./soundscape test-note` and the menu's test chord send MIDI
-to the current pad instance without initializing the bank; they are routing checks.
+These use the shared bank and host. Root-level `test_*.py` files are listening
+demos; automated assertions live in `tests/`. The CLI/menu test chord sends MIDI
+to the current pad without configuring the bank. `play_lush_soundscape.swift`
+delegates to the current offline preview; `bin/play_lush_soundscape` is a historical
+binary excluded from the current build.
 
-`play_lush_soundscape.swift` is a compatibility launcher for the current offline
-preview workflow. The checked-in `bin/play_lush_soundscape` is a historical binary
-and is not built by `tools/build.sh`; do not use it to assess the current design.
+Mute acts after the effects while the arrangement continues. Session end does not
+silence the bed. Manual parameter ownership lasts for that conductor object's
+lifetime and is isolated to the edited instance; start a fresh conductor to restore
+all Python macro automation. Native LFOs do not depend on that ownership state.
 
 ## Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| Initialization cannot load Aurora/Prism/Root | Rebuild the bank, use the rebuilt host, confirm installed Serum is 2.1.5 |
-| Missing wavetable or fallback sound | Rebuild after moving the checkout; verify the library base path and WAV file permissions |
-| Patch write fails | Compare exact display name with the captured inventory; initialization requires acknowledgements |
-| GUI changes have no effect on plucks/bass | GUI currently exposes Aurora only; edit the other roles in `sound_design.py` |
-| A pad parameter no longer moves | Manual ownership lasts for that conductor object's lifetime; launch a fresh conductor |
-| Session-end event does not silence audio | Expected: ambient playback continues; mute or stop the conductor |
-| Cue occasionally absent | Global 1.5 s cooldown suppresses bursts; queue overflow can also drop telemetry |
-| Rebuilt sound seems unchanged | Old host/conductor processes may still be running; relaunch both |
-| Macro changes do not add space | Use host `set_fx`; there are no authored macro-to-effect mappings |
+| No visible movement | Check native modulation indicators and macros; verify both host and conductor were restarted |
+| Host dies immediately after build | `codesign --verify --verbose bin/Soundscape.app`; rebuild/sign the whole bundle |
+| Startup says host is outdated | Quit the old menu-bar process and relaunch the rebuilt app |
+| Plucks cannot be inspected | Open **Prism · Plucks** / `./soundscape gui plucks` |
+| One macro stopped moving | It may be manually owned; its native destinations still work; restart conductor to restore automation |
+| Missing tables / INIT sound | Rebuild after moving checkout; verify Serum library base path and installed version |
+| Cue sometimes absent | Global 1.5 s cooldown suppresses bursts |
+| Program stopped after host restart | Expected fail-fast connection handling; start fresh to reload all three patches |
 
-For a Serum upgrade, capture fresh INIT state and parameter metadata, inspect the
-serialization and routing, then repeat state-load checks, the regression suite
-and actual rendering. The normal build does not perform this compatibility work.
+Before a Serum upgrade, capture fresh INIT state and parameter metadata, inspect
+the private schema, then repeat native-state, rendering and live checks. The normal
+build does not perform version-migration work automatically.

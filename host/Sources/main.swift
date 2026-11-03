@@ -4,6 +4,11 @@ public var globalAppDelegate: AppDelegate?
 
 public class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let marker = home.appendingPathComponent(".config/soundscape/menubar_quit")
+        try? FileManager.default.removeItem(at: marker)
+        try? FileManager.default.removeItem(atPath: "/tmp/soundscape_menubar_quit")
+
         print("Starting Soundscape Host...")
         
         AudioEngineManager.shared.start { success, message in

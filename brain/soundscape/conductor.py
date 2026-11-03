@@ -3,30 +3,29 @@ import heapq
 import itertools
 import math
 import queue
-import random
 import threading
 import time
 from .sentiment_jev import TensionClassifier
 from .sound_design import initialize, modulation
+from .composer import Composer
 
 
 class Conductor:
-    # Open voicings leave room for the bass and sparse upper-register counterpoint.
-    CALM = [(0, 7, 14, 16, 23), (0, 9, 16, 19, 26),
-            (0, 7, 12, 16, 21), (0, 7, 14, 19, 23)]
-    SHADOW = [(0, 7, 14, 15, 22), (0, 8, 15, 19, 26),
-              (0, 5, 12, 15, 22), (0, 7, 13, 20, 25)]
     CUES = {'session_start': (12, 19, 26), 'user_prompt': (19, 26),
             'answer_complete': (16, 23, 26, 31), 'success': (19, 23, 26, 28),
             'session_end': (24, 19, 14, 12), 'review': (12, 16, 19, 23),
             'error': (12, 13), 'clear': (19, 12), 'test': (12, 19)}
 
-    def __init__(self, host, root_note=48, seed=17):
+    def __init__(self, host, root_note=48, seed=None):
         self.host, self.root_note = host, max(24, min(72, root_note))
         self.classifier = TensionClassifier()
         # Audio scheduling must never wait on the optional remote classifier.
         self.classifier.use_jev = False
-        self.random = random.Random(seed)
+        self.composer = Composer(seed)
+        self.random = self.composer.random
+        self.seed = self.composer.seed
+        self.bass_note = None
+        self.harmony_duration = 12.0
         self.events = queue.Queue(maxsize=256)
         self.running = False
         self.thread = None
@@ -48,7 +47,10 @@ class Conductor:
     def start(self):
         if self.running:
             return
+        if self.host.request({"cmd": "ping"}, "ping", timeout=1) != 2:
+            raise RuntimeError('Running host is outdated. Restart the rebuilt Soundscape host.')
         initialize(self.host)
+        print(f'[Conductor] Generative seed: {self.seed}; native Serum modulation active.')
         self.running = True
         self.wake.clear()
         self.thread = threading.Thread(target=self._run, name='soundscape-clock', daemon=True)
@@ -73,7 +75,8 @@ class Conductor:
 
     def handle_host_event(self, event):
         if event.get('event') == 'param_changed':
-            self.handle_event({'type': 'manual', 'name': event.get('name', '')})
+            self.handle_event({'type': 'manual', 'name': event.get('name', ''),
+                               'channel': event.get('channel', 0)})
 
     def trigger_stinger(self, kind):
         self.handle_event({'type': 'cue', 'kind': kind})
@@ -110,7 +113,7 @@ class Conductor:
     def _event(self, event, now):
         kind = event.get('type')
         if kind == 'manual':
-            self.owned_parameters.add((0, event['name']))
+            self.owned_parameters.add((event.get('channel', 0), event['name']))
         elif kind == 'agent_stream':
             dt = max(0.15, now - self.last_token)
             self.raw_velocity = min(80, 0.65 * self.raw_velocity + 0.35 * max(0, event.get('tokens', 10)) / dt)
@@ -132,24 +135,25 @@ class Conductor:
             self.current_state = kind or 'idle'
 
     def _harmony(self, now):
-        progression = self.SHADOW if self.tension > 0.55 else self.CALM
         self.current_mode = 'Aeolian' if self.tension > 0.55 else 'Lydian'
-        self.chord = [self.root_note + i for i in progression[self.chord_index % 4]]
+        self.chord, bass, self.harmony_duration = self.composer.harmony(self.root_note, self.tension)
         new = set(self.chord)
         # Common tones remain held; release only departing voices.
         for i, note in enumerate(sorted(new - self.held)):
-            self._schedule(now + i * 0.075, self._on, 0, note, self.random.randint(49, 65))
+            self._schedule(now + i * self.random.uniform(.045, .13), self._on, 0, note, self.random.randint(49, 65))
         for note in self.held - new:
-            self._schedule(now + 1.5, self._off, 0, note)
+            self._schedule(now + 2.5, self._off, 0, note)
         self.held = new
-        if self.chord_index == 0:
-            self._on(2, self.root_note - 12, 58)
+        if bass != self.bass_note:
+            self._on(2, bass, self.random.randint(48, 59))
+            if self.bass_note is not None:
+                self._schedule(now + 2.8, self._off, 2, self.bass_note)
+            self.bass_note = bass
         self.chord_index += 1
 
     def _run(self):
         start = previous = time.monotonic()
         harmony = pulse = status = start
-        step = 0
         try:
             while self.running:
                 now = time.monotonic()
@@ -162,27 +166,25 @@ class Conductor:
                 self.tension += (self.raw_tension - self.tension) * (1 - math.exp(-dt / 4))
                 if now >= harmony:
                     self._harmony(now)
-                    harmony = now + (16, 20, 16, 24)[(self.chord_index - 1) % 4]
+                    harmony = now + self.harmony_duration
                 if now >= pulse:
-                    # A repeatable eight-step motif with breathing space and accents.
-                    pattern = (0, 2, None, 1, 3, None, 2, 4)
-                    degree = pattern[step % 8]
-                    if degree is not None and self.chord and self.random.random() < 0.16 + 0.72 * self.flow:
-                        self._pluck(now, min(108, self.chord[degree] + 12),
-                                    int(37 + 30 * self.flow + (8 if step % 4 == 0 else 0)))
-                    step += 1
-                    pulse = now + 0.43 * (1.07 if step % 2 else 0.93)
+                    note, interval = self.composer.phrase_note(self.chord, self.flow)
+                    if note is not None and (self.flow > 0.08 or self.random.random() < 0.28):
+                        pitch, velocity, duration = note
+                        self._pluck(now, pitch, velocity, duration)
+                    pulse = now + interval * (1.0 if self.flow > 0.3 else (2.4 - 1.4 * self.flow))
                 while self.pending and self.pending[0][0] <= now:
                     _, _, action, args = heapq.heappop(self.pending)
                     action(*args)
                 for (layer, name), value in modulation(now - start, self.tension, self.flow).items():
                     if (layer, name) not in self.owned_parameters:
-                        self.host.set_param(name, value, channel=layer)
-                self.host.set_fx(0.25 + 0.06 * (1 - self.flow) - 0.06 * self.tension,
-                                 0.10 + 0.07 * self.flow)
+                        if not self.host.set_param(name, value, channel=layer):
+                            raise RuntimeError('Lost the audio host. Restart Soundscape to reload its patches.')
+                self.host.set_fx(0.45 + 0.15 * (1 - self.flow) + 0.08 * self.tension, 0.22 + 0.08 * (1 - self.flow))
                 if now >= status:
                     self.host.set_status(self.tension, self.current_state, self.current_agent, self.current_mode)
                     status = now + 0.5
                 self.wake.wait(max(0, 0.04 - (time.monotonic() - now)))
         finally:
+            self.running = False
             for layer in range(3): self.host.all_off(channel=layer)

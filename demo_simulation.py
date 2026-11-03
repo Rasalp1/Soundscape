@@ -32,7 +32,7 @@ def main():
         event('user_prompt')
         time.sleep(3)
 
-        print('Flow: greater Prism note probability and velocity; step tempo stays steady.')
+        print('Flow: greater Prism note probability and velocity, with varied phrase timing.')
         for _ in range(25):
             event('agent_stream', text='Writing parser nodes', tokens=30)
             time.sleep(.4)

@@ -4,37 +4,60 @@
 Uses the captured INIT state, not a factory sound. The private state envelope is
 version-pinned; fail closed if its layout changes. Requires the zstd CLI.
 """
-import hashlib
-import json
 import math
 import os
 from pathlib import Path
 import plistlib
 import struct
-import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SIZE, FRAMES = 2048, 64
+# Oscillators have different jobs, rather than copies of a single spectrum.
+TABLES = {
+    'Aurora': ('Aurora', 'Halo', 'Silk'),
+    'Prism': ('Prism', 'Halo', 'Silk'),
+    'Root': ('Root', 'Root', 'Root'),
+}
 
 
 def frame(kind, position):
+    if kind not in {'Aurora', 'Halo', 'Silk', 'Prism', 'Root'}:
+        raise ValueError(f'Unknown spectrum: {kind}')
+    # A periodic spectral path lets scanning cross the table seam gracefully.
+    theta = 2 * math.pi * position
+    bloom = .5 - .5 * math.cos(theta)
     harmonics = []
-    for h in range(1, 49):
+    for h in range(1, 65):
+        phase = 0.
         if kind == 'Aurora':
-            # Moving broad formant on a rolled-off string spectrum.
-            formant = math.exp(-((h - (3 + 12 * position)) / 3.5) ** 2)
-            amp = (0.8 / h ** 1.7 + 0.14 * formant / h ** 0.5)
+            # Hollow resonator constellation: spectral gaps replace the saw-like bed.
+            islands = sum(weight * math.exp(-((h-center)/width)**2)
+                          for center,width,weight in ((2+2*bloom,1.1,.8),
+                              (7+3*math.sin(theta),1.6,.65),(18+6*bloom,2.5,.35)))
+            amp = (.18 if h == 1 else 0) + islands / h**.3
+            phase = .8 * math.sin(theta + h*.7)
+        elif kind == 'Halo':
+            # Open harmonic intervals: octave, fifth, major third, natural seventh.
+            amp = (1 / h ** .55 if h in (1, 2, 3, 4, 5, 7, 9, 12, 16, 24) else 0)
+            amp *= .65 + .35 * math.cos(theta + h * .43)
+            phase = 1.1 * math.sin(theta + h * .31)
+        elif kind == 'Silk':
+            # Breath without a noise loop: diffuse upper harmonic clusters.
+            window = math.exp(-((h - (16 + 7 * math.sin(theta))) / 10) ** 2)
+            amp = window * (1 - math.exp(-(h / 5) ** 2)) / h ** .55
+            phase = h * h * 2.399963229728653 + .18 * math.sin(theta + h)
         elif kind == 'Prism':
-            # Sparse harmonic glass; upper partials emerge through the scan.
             amp = (1 / h ** 1.5 if h in (1, 2, 3, 5, 8, 13, 21) else 0)
-            amp *= 0.5 + 0.5 * math.cos(position * math.pi * 2 + h * 0.37) ** 2
+            amp *= .5 + .5 * math.cos(theta + h * .37) ** 2
         else:
-            amp = (1 / h ** 2.5 if h % 2 else 0.12 * position / h ** 2)
-        harmonics.append((h, amp))
-    values = [sum(a * math.sin(2 * math.pi * h * i / SIZE)
-                  for h, a in harmonics) for i in range(SIZE)]
-    peak = max(abs(v) for v in values)
-    return [v * 0.85 / peak for v in values]
+            amp = (1 / h ** 2.5 if h % 2 else .12 * bloom / h ** 2)
+        harmonics.append((h, amp, phase))
+    values = [sum(a * math.sin(2 * math.pi * h * i / SIZE + phase)
+                  for h, a, phase in harmonics) for i in range(SIZE)]
+    # Match energy through the scan; cap unusually high crest factors safely.
+    rms = math.sqrt(sum(v * v for v in values) / SIZE)
+    gain = min((.18 if kind in ('Aurora', 'Halo') else .30) / rms, .85 / max(abs(v) for v in values))
+    return [v * gain for v in values]
 
 
 def chunk(tag, data):
@@ -49,47 +72,35 @@ def wavetable(kind, path):
     path.write_bytes(b'RIFF' + struct.pack('<I', len(payload) + 4) + b'WAVE' + payload)
 
 
-def cbor_text(text):
-    data = text.encode()
-    return (bytes([0x60 + len(data)]) if len(data) < 24 else
-            b'\x78' + bytes([len(data)]) if len(data) < 256 else
-            b'\x79' + struct.pack('>H', len(data))) + data
-
-
-def build_state(table, destination):
+def build_state(name, destination):
+    from serum_state import unpack, pack
+    from native_patch import configure
     state = plistlib.loads((ROOT / 'config/serum-init.aupreset').read_bytes())
-    blob = state['Processor State']
-    header_size = struct.unpack_from('<Q', blob, 9)[0]
-    header = json.loads(blob[17:17 + header_size])
+    header, processor = unpack(state['Processor State'])
+    ch, controller = unpack(state['Controller State'])
     if header['productVersion'] != '2.1.5':
         raise ValueError('State adapter requires Serum 2.1.5')
-    offset = 17 + header_size
-    unpacked_size, encoding = struct.unpack_from('<II', blob, offset)
-    if encoding != 2:
-        raise ValueError('Unexpected state encoding')
-    raw = subprocess.run(['zstd', '-d', '-q', '-c'], input=blob[offset + 8:],
-                         capture_output=True, check=True).stdout
-    assert len(raw) == unpacked_size
-    old = cbor_text('S2 Tables/Default Shapes.wav')
-    assert raw.count(old) == 3
-    raw = raw.replace(old, cbor_text(os.path.relpath(table.resolve(), '/Library/Audio/Presets/Xfer Records/Serum 2 Presets/Tables')))
-    # numFrames in this state denotes sample count, not wavetable cycles.
-    old_size = cbor_text('numFrames') + b'\x19\x48\x00'
-    assert raw.count(old_size) == 3
-    raw = raw.replace(old_size, cbor_text('numFrames') + b'\x1a' + struct.pack('>I', SIZE * FRAMES))
-    header['hash'] = hashlib.md5(raw).hexdigest()
-    encoded = json.dumps(header, separators=(',', ':')).encode()
-    packed = subprocess.run(['zstd', '-q', '-c'], input=raw, capture_output=True, check=True).stdout
-    state['Processor State'] = b'XferJson\0' + struct.pack('<Q', len(encoded)) + encoded + struct.pack('<II', len(raw), 2) + packed
+    for i, table_name in enumerate(TABLES[name]):
+        table = ROOT / 'assets/wavetables' / (table_name + '.wav')
+        oscillator = processor[f'Oscillator{i}'][f'WTOsc{i}']
+        oscillator['relativePathToWT'] = os.path.relpath(table.resolve(),
+            '/Library/Audio/Presets/Xfer Records/Serum 2 Presets/Tables')
+        oscillator['numFrames'] = SIZE * FRAMES
+    role = tuple(TABLES).index(name)
+    configure(processor, controller, role)
+    state['Processor State'] = pack(header, processor)
+    state['Controller State'] = pack(ch, controller)
     destination.write_bytes(plistlib.dumps(state))
 
 
 def main():
-    for name in ('Aurora', 'Prism', 'Root'):
-        table = ROOT / 'assets/wavetables' / (name + '.wav')
-        wavetable(name, table)
-        build_state(table, ROOT / 'config' / (name + '.aupreset'))
-        print('Built', name)
+    (ROOT / 'assets/wavetables').mkdir(parents=True, exist_ok=True)
+    for name in sorted({table for tables in TABLES.values() for table in tables}):
+        wavetable(name, ROOT / 'assets/wavetables' / (name + '.wav'))
+        print('Built table', name)
+    for name in TABLES:
+        build_state(name, ROOT / 'config' / (name + '.aupreset'))
+        print('Built patch', name)
 
 if __name__ == '__main__':
     main()

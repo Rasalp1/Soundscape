@@ -42,10 +42,13 @@ public class MenuBarController: NSObject, IPCServerDelegate {
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
         
-        openGUIMenuItem = NSMenuItem(title: "Open Serum 2 Interface...", action: #selector(openGUIAction), keyEquivalent: "s")
-        openGUIMenuItem.target = self
-        menu.addItem(openGUIMenuItem)
-        
+        for (layer, name) in ["Aurora · Pad", "Prism · Plucks", "Root · Bass"].enumerated() {
+            let item = NSMenuItem(title: "Open \(name)…", action: #selector(openGUIAction(_:)), keyEquivalent: "")
+            item.tag = layer
+            item.target = self
+            menu.addItem(item)
+        }
+
         let testChordItem = NSMenuItem(title: "Play Lush Test Chord", action: #selector(playTestChordAction), keyEquivalent: "t")
         testChordItem.target = self
         menu.addItem(testChordItem)
@@ -93,8 +96,8 @@ public class MenuBarController: NSObject, IPCServerDelegate {
         }
     }
     
-    @objc private func openGUIAction() {
-        AudioEngineManager.shared.showPluginWindow()
+    @objc private func openGUIAction(_ sender: NSMenuItem) {
+        AudioEngineManager.shared.showPluginWindow(layer: sender.tag)
     }
     
     @objc private func toggleModeAction() {
@@ -110,7 +113,23 @@ public class MenuBarController: NSObject, IPCServerDelegate {
         updateTitle()
     }
     
-    @objc private func quitAction() {
+    private func setMenuBarQuitMarker() {
+        let now = Date().timeIntervalSince1970
+        let payload = "{\"timestamp\": \(now), \"reason\": \"menubar_quit\"}\n"
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let dir = home.appendingPathComponent(".config/soundscape")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let marker = dir.appendingPathComponent("menubar_quit")
+        try? payload.write(to: marker, atomically: true, encoding: .utf8)
+        let tmpMarker = URL(fileURLWithPath: "/tmp/soundscape_menubar_quit")
+        try? payload.write(to: tmpMarker, atomically: true, encoding: .utf8)
+        print("🛑 Menu bar quit marker set (timestamp: \(now))")
+    }
+
+    @objc public func quitAction() {
+        setMenuBarQuitMarker()
+        IPCServer.shared.broadcast(event: ["event": "menubar_quit", "timestamp": Date().timeIntervalSince1970])
+        usleep(50_000)
         AudioEngineManager.shared.stop()
         IPCServer.shared.stop()
         NSApp.terminate(nil)

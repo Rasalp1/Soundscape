@@ -13,14 +13,17 @@ class AgentWatcher:
     """
     def __init__(self,
                  on_event: Callable[[Dict[str, Any]], None],
-                 poll_interval: float = 0.25):
+                 poll_interval: float = 0.25,
+                 min_session_time: Optional[float] = None):
         self.on_event = on_event
         self.poll_interval = poll_interval
+        self.min_session_time = min_session_time
         self.running = False
         self.thread: Optional[threading.Thread] = None
         
         self.claude_projects_dir = os.path.expanduser("~/.claude/projects")
         self.codex_sessions_dir = os.path.expanduser("~/.codex/sessions")
+        self.antigravity_brain_dir = os.path.expanduser("~/.gemini/antigravity/brain")
         
         # Track byte offsets: filepath -> last_byte_offset
         self.tracked_files: Dict[str, int] = {}
@@ -30,7 +33,7 @@ class AgentWatcher:
         self.running = True
         self.thread = threading.Thread(target=self._watch_loop, daemon=True)
         self.thread.start()
-        print("[Watcher] Agent session watcher started (monitoring Claude Code & Codex).")
+        print("[Watcher] Agent session watcher started (monitoring Claude Code, Codex & Antigravity).")
 
     def stop(self):
         self.running = False
@@ -43,6 +46,7 @@ class AgentWatcher:
             try:
                 self._tail_claude_transcripts()
                 self._tail_codex_transcripts()
+                self._tail_antigravity_transcripts()
                 self.has_initialized = True
             except Exception:
                 pass
@@ -79,6 +83,11 @@ class AgentWatcher:
                 size = os.path.getsize(path)
                 if last_offset is None:
                     mtime = os.path.getmtime(path)
+                    birthtime = getattr(os.stat(path), "st_birthtime", mtime)
+                    if self.min_session_time is not None and birthtime <= self.min_session_time:
+                        self.tracked_files[path] = size
+                        continue
+
                     is_new_session = self.has_initialized or (now - mtime < 45 and size < 8192)
                     if is_new_session:
                         print(f"[Watcher] 🌟 New Claude Code session discovered ({session_id[:8]})")
@@ -234,6 +243,11 @@ class AgentWatcher:
                 size = os.path.getsize(path)
                 if last_offset is None:
                     mtime = os.path.getmtime(path)
+                    birthtime = getattr(os.stat(path), "st_birthtime", mtime)
+                    if self.min_session_time is not None and birthtime <= self.min_session_time:
+                        self.tracked_files[path] = size
+                        continue
+
                     is_new_session = self.has_initialized or (now - mtime < 45 and size < 8192)
                     if is_new_session:
                         print(f"[Watcher] 🌟 New Codex session discovered ({session_id[:8]})")
@@ -343,3 +357,111 @@ class AgentWatcher:
             "is_error": is_error,
             "is_success": is_success
         })
+
+    # =========================================================================
+    # ANTIGRAVITY WATCHER (~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl)
+    # =========================================================================
+    def _tail_antigravity_transcripts(self):
+        if not os.path.exists(self.antigravity_brain_dir):
+            return
+
+        now = time.time()
+        jsonl_files = []
+        try:
+            for entry in os.scandir(self.antigravity_brain_dir):
+                if entry.is_dir():
+                    transcript_path = os.path.join(entry.path, ".system_generated", "logs", "transcript.jsonl")
+                    if os.path.exists(transcript_path):
+                        try:
+                            mtime = os.path.getmtime(transcript_path)
+                            if (now - mtime) < 10800:
+                                jsonl_files.append((mtime, transcript_path, entry.name))
+                        except OSError:
+                            continue
+        except OSError:
+            return
+
+        jsonl_files.sort(key=lambda x: x[0], reverse=True)
+        top_files = jsonl_files[:10]
+
+        for mtime, path, session_id in top_files:
+            last_offset = self.tracked_files.get(path)
+            try:
+                size = os.path.getsize(path)
+                if last_offset is None:
+                    birthtime = getattr(os.stat(path), "st_birthtime", mtime)
+                    if self.min_session_time is not None and birthtime <= self.min_session_time:
+                        self.tracked_files[path] = size
+                        continue
+
+                    is_new_session = self.has_initialized or (now - mtime < 45 and size < 8192)
+                    if is_new_session:
+                        print(f"[Watcher] 🌟 New Antigravity session discovered ({session_id[:8]})")
+                        self.on_event({
+                            "type": "session_start",
+                            "agent": "Antigravity",
+                            "session_id": session_id[:8]
+                        })
+                        self.tracked_files[path] = 0
+                        last_offset = 0
+                    else:
+                        self.tracked_files[path] = size
+                        continue
+
+                if size <= last_offset:
+                    continue
+
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    f.seek(last_offset)
+                    lines = f.readlines()
+                    self.tracked_files[path] = f.tell()
+
+                for line in lines:
+                    line = line.strip()
+                    if line:
+                        self._parse_antigravity_line(session_id, line)
+            except Exception:
+                continue
+
+    def _parse_antigravity_line(self, session_id: str, line: str):
+        try:
+            record = json.loads(line)
+        except Exception:
+            return
+
+        rtype = record.get("type", "")
+        # 1. User prompt
+        if rtype == "USER_INPUT":
+            content = record.get("content", "")
+            if isinstance(content, str) and content.strip():
+                text_strip = content.strip()
+                if "<USER_REQUEST>" in text_strip:
+                    parts = text_strip.split("<USER_REQUEST>")
+                    if len(parts) > 1:
+                        text_strip = parts[1].split("</USER_REQUEST>")[0].strip()
+                print(f"[Watcher] 💬 Antigravity prompt ({session_id[:8]}): {text_strip[:50]}...")
+                self.on_event({
+                    "type": "user_prompt",
+                    "agent": "Antigravity",
+                    "session_id": session_id[:8],
+                    "text": text_strip[:200]
+                })
+            return
+
+        # 2. Assistant stream / response
+        if rtype == "PLANNER_RESPONSE":
+            tokens = record.get("output_tokens", 25)
+            self.on_event({
+                "type": "agent_stream",
+                "agent": "Antigravity",
+                "session_id": session_id[:8],
+                "tokens": max(5, tokens),
+                "is_error": False,
+                "is_success": False
+            })
+            if record.get("status") == "DONE":
+                self.on_event({
+                    "type": "answer_complete",
+                    "agent": "Antigravity",
+                    "session_id": session_id[:8]
+                })

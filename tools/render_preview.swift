@@ -4,7 +4,7 @@ import AVFoundation
 import AudioToolbox
 
 let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let planURL = root.appendingPathComponent("config/preview.json")
+let planURL = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "config/preview.json")
 let plan = try JSONSerialization.jsonObject(with: Data(contentsOf: planURL)) as! [String: Any]
 let engine = AVAudioEngine()
 let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
@@ -25,7 +25,12 @@ for (i, name) in ["Aurora", "Prism", "Root"].enumerated() {
     let data = try Data(contentsOf: root.appendingPathComponent("config/\(name).aupreset"))
     unit.auAudioUnit.fullState = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     var map: [String: AUParameter] = [:]
-    for p in unit.auAudioUnit.parameterTree!.allParameters { map[p.displayName] = p }
+    for p in unit.auAudioUnit.parameterTree!.allParameters {
+        map[p.displayName] = p
+        if p.address >= 7000000 && p.address <= 7007000 && p.address % 1000 == 0 {
+            map["Macro \((p.address - 7000000) / 1000 + 1)"] = p
+        }
+    }
     maps.append(map)
     let patches = plan["patches"] as! [[String: Double]]
     for (name, value) in patches[i] {
@@ -36,24 +41,24 @@ for (i, name) in ["Aurora", "Prism", "Root"].enumerated() {
     engine.connect(unit, to: engine.mainMixerNode, format: format)
 }
 let delay = AVAudioUnitDelay()
-delay.delayTime = 0.43; delay.feedback = 28; delay.lowPassCutoff = 4200; delay.wetDryMix = 14
+delay.delayTime = 0.52; delay.feedback = 35; delay.lowPassCutoff = 3600; delay.wetDryMix = 22
 let reverb = AVAudioUnitReverb()
-reverb.loadFactoryPreset(.largeHall); reverb.wetDryMix = 27
+reverb.loadFactoryPreset(.largeHall); reverb.wetDryMix = 48
 engine.attach(delay); engine.attach(reverb)
 engine.connect(engine.mainMixerNode, to: delay, format: format)
 engine.connect(delay, to: reverb, format: format)
 engine.connect(reverb, to: engine.outputNode, format: format)
 try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
 try engine.start()
-let output = root.appendingPathComponent("assets/Soundscape-preview.wav")
-let file = try AVAudioFile(forWriting: output, settings: format.settings)
+let output = URL(fileURLWithPath: CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "assets/Soundscape-preview.wav")
+var file: AVAudioFile? = try AVAudioFile(forWriting: output, settings: format.settings)
 let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
 let events = plan["events"] as! [[String: Any]]
 var eventIndex = 0
 var peak: Float = 0
 var energy = 0.0
 var count = 0
-let frames = Int64(32 * 44100)
+let frames = Int64((plan["duration"] as? Double ?? 32) * 44100)
 var failures = 0
 while engine.manualRenderingSampleTime < frames {
     let time = Double(engine.manualRenderingSampleTime) / 44100
@@ -80,12 +85,13 @@ while engine.manualRenderingSampleTime < frames {
                 peak = max(peak, abs(v)); energy += Double(v * v); count += 1
             }
         }
-        try file.write(from: buffer)
+        try file!.write(from: buffer)
     } else {
         failures += 1
         if failures > 100 { fatalError("Offline rendering stalled: \(status)") }
     }
 }
 engine.stop()
+file = nil // Finalize RIFF lengths before a consumer reads the artifact.
 print("Rendered \(output.path); peak=\(peak), RMS=\(sqrt(energy / Double(count)))")
 if peak < 0.001 || peak >= 1 { fatalError("Silent or clipping render") }

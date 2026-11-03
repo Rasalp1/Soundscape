@@ -49,7 +49,7 @@ public class IPCServer {
             return
         }
         
-        chmod(socketPath, 0o777)
+        chmod(socketPath, 0o600)
         
         guard listen(serverSocket, 10) == 0 else {
             print("❌ Failed to listen on socket: \(errno)")
@@ -160,7 +160,7 @@ public class IPCServer {
             AudioEngineManager.shared.setFX(reverbMix: rev, delayMix: del)
         case "get_param":
             if let name = json["name"] as? String {
-                if let val = AudioEngineManager.shared.getParameter(name: name) {
+                if let val = AudioEngineManager.shared.getParameter(name: name, layer: Int(channel)) {
                     let reply = "{\"status\": \"ok\", \"name\": \"\(name)\", \"value\": \(val)}\n"
                     reply.withCString { _ = write(clientFd, $0, strlen($0)) }
                 } else {
@@ -196,7 +196,7 @@ public class IPCServer {
                 AudioEngineManager.shared.setVolume(Float(vol))
             }
         case "open_gui":
-            AudioEngineManager.shared.showPluginWindow()
+            AudioEngineManager.shared.showPluginWindow(layer: Int(channel))
         case "status":
             let tension = Float(json["tension"] as? Double ?? 0.0)
             let state = json["state"] as? String ?? "idle"
@@ -205,10 +205,27 @@ public class IPCServer {
             DispatchQueue.main.async { [weak self] in
                 self?.delegate?.ipcServerDidUpdateStatus(tension: tension, state: state, agentName: agentName, mode: mode)
             }
+        case "inspect":
+            DispatchQueue.main.async {
+                let object: [String: Any] = ["name": "inspect", "value": [
+                    "instances": AudioEngineManager.shared.instanceInfo(),
+                    "muted": AudioEngineManager.shared.isCurrentlyMuted()]]
+                guard var data = try? JSONSerialization.data(withJSONObject: object) else { return }
+                data.append(UInt8(ascii: "\n"))
+                self.ipcQueue.async {
+                    data.withUnsafeBytes { buffer in
+                        if let base = buffer.baseAddress { _ = write(clientFd, base, buffer.count) }
+                    }
+                }
+            }
         case "ping":
-            let reply = "{\"status\":\"ok\",\"plugin\":\"Serum 2\"}\n"
+            let reply = "{\"status\":\"ok\",\"plugin\":\"Serum 2\",\"protocol\":2,\"name\":\"ping\",\"value\":2}\n"
             reply.withCString { ptr in
                 _ = write(clientFd, ptr, strlen(ptr))
+            }
+        case "quit":
+            DispatchQueue.main.async {
+                MenuBarController.shared.quitAction()
             }
         default:
             break

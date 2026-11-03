@@ -1,12 +1,81 @@
 import sys
 import os
 import time
+import json
 import subprocess
 import argparse
 import signal
+import threading
+from typing import Optional, Dict, Any
 from .host_client import HostClient
 from .conductor import Conductor
 from .agent_watcher import AgentWatcher
+
+CONFIG_DIR = os.path.expanduser("~/.config/soundscape")
+MENUBAR_QUIT_FILE = os.path.join(CONFIG_DIR, "menubar_quit")
+TMP_QUIT_FILE = "/tmp/soundscape_menubar_quit"
+
+def is_menubar_quit() -> bool:
+    return os.path.exists(MENUBAR_QUIT_FILE) or os.path.exists(TMP_QUIT_FILE)
+
+def get_menubar_quit_time() -> float:
+    for path in (MENUBAR_QUIT_FILE, TMP_QUIT_FILE):
+        if os.path.exists(path):
+            try:
+                with open(path, "r") as f:
+                    content = f.read().strip()
+                if not content:
+                    return os.path.getmtime(path)
+                data = json.loads(content)
+                return float(data.get("timestamp", os.path.getmtime(path)))
+            except Exception:
+                try:
+                    return float(content)
+                except Exception:
+                    return os.path.getmtime(path)
+    return 0.0
+
+def clear_menubar_quit():
+    for path in (MENUBAR_QUIT_FILE, TMP_QUIT_FILE):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError:
+            pass
+
+def set_menubar_quit(timestamp: Optional[float] = None):
+    if timestamp is None:
+        timestamp = time.time()
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    payload = json.dumps({"timestamp": timestamp, "reason": "menubar_quit"}) + "\n"
+    for path in (MENUBAR_QUIT_FILE, TMP_QUIT_FILE):
+        try:
+            with open(path, "w") as f:
+                f.write(payload)
+        except OSError:
+            pass
+
+def wait_for_new_coding_agent(stop_event: threading.Event, min_time: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    quit_time = min_time if min_time is not None else (get_menubar_quit_time() or time.time())
+    new_agent_found = threading.Event()
+    discovered_event: Dict[str, Any] = {}
+
+    def on_event(event):
+        if event.get("type") == "session_start":
+            discovered_event.update(event)
+            new_agent_found.set()
+
+    watcher = AgentWatcher(on_event=on_event, poll_interval=0.5, min_session_time=quit_time)
+    watcher.start()
+    try:
+        while not stop_event.is_set():
+            if new_agent_found.wait(timeout=0.5):
+                return discovered_event
+            if os.path.exists("/tmp/soundscape.sock") and not is_menubar_quit():
+                return {"type": "session_start", "agent": "Manual Launch", "session_id": "manual"}
+    finally:
+        watcher.stop()
+    return None
 
 def check_or_start_host(host_client: HostClient) -> bool:
     if host_client.connect():
@@ -39,39 +108,90 @@ def check_or_start_host(host_client: HostClient) -> bool:
     return False
 
 def cmd_start(args):
-    client = HostClient()
-    if not check_or_start_host(client):
-        sys.exit(1)
+    force = getattr(args, "force", False)
+    if force:
+        clear_menubar_quit()
 
-    conductor = Conductor(client)
-    watcher = AgentWatcher(on_event=conductor.handle_event)
-    
-    conductor.start()
-    watcher.start()
-    
-    print("\n🎵 Soundscape is LIVE!")
-    print("   • Synth Engine: Serum 2 (Native AU via AVAudioEngine)")
-    print("   • Mode: Aurora pad / Prism plucks / Root foundation")
-    print("   • Listening to: Claude Code (~/.claude) & Codex (~/.codex)")
-    print("   • Menu Bar Icon: Active in top macOS bar (Click to open Serum UI)")
-    print("   • Press Ctrl+C to stop.\n")
+    stop_event = threading.Event()
+    current_conductor = None
+    current_watcher = None
+    current_client = None
 
     def shutdown_handler(signum=None, frame=None):
         print("\nStopping Soundscape gracefully...")
-        watcher.stop()
-        conductor.stop()
-        client.close()
+        stop_event.set()
+        if current_watcher:
+            current_watcher.stop()
+        if current_conductor:
+            current_conductor.stop()
+        if current_client:
+            current_client.close()
         print("Done.")
         sys.exit(0)
 
     signal.signal(signal.SIGINT, shutdown_handler)
     signal.signal(signal.SIGTERM, shutdown_handler)
 
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        shutdown_handler()
+    pending_event = None
+
+    while not stop_event.is_set():
+        if is_menubar_quit():
+            print("\n⏸️  Soundscape was quit from the Menu Bar.")
+            print("   Waiting for a new coding agent to launch before restarting...")
+            pending_event = wait_for_new_coding_agent(stop_event)
+            if stop_event.is_set() or not pending_event:
+                break
+            print(f"\n🌟 New coding agent launched ({pending_event.get('agent', 'Agent')})!")
+            print("🚀 Launching Soundscape Menu Bar App...")
+            clear_menubar_quit()
+
+        client = HostClient()
+        current_client = client
+        if not check_or_start_host(client):
+            if is_menubar_quit():
+                continue
+            print("❌ Could not connect to Soundscape host.")
+            sys.exit(1)
+
+        conductor = Conductor(client)
+        current_conductor = conductor
+        watcher = AgentWatcher(on_event=conductor.handle_event)
+        current_watcher = watcher
+
+        conductor.start()
+        watcher.start()
+
+        if pending_event:
+            conductor.handle_event(pending_event)
+            pending_event = None
+
+        print("\n🎵 Soundscape is LIVE!")
+        print("   • Synth Engine: Serum 2 (Native AU via AVAudioEngine)")
+        print("   • Mode: Aurora pad / Prism plucks / Root foundation")
+        print("   • Listening to: Claude Code (~/.claude), Codex (~/.codex) & Antigravity")
+        print("   • Menu Bar Icon: Active in top macOS bar (Click to open Serum UI)")
+        print("   • Press Ctrl+C to stop.\n")
+
+        while not stop_event.is_set():
+            time.sleep(0.5)
+            if not conductor.running or not client.is_connected() or client.was_menubar_quit():
+                break
+
+        watcher.stop()
+        conductor.stop()
+        client.close()
+        current_watcher = None
+        current_conductor = None
+        current_client = None
+
+        if stop_event.is_set():
+            break
+
+        if is_menubar_quit() or (client and client.was_menubar_quit()):
+            continue
+        else:
+            print("⚠️  Soundscape host disconnected.")
+            break
 
 def cmd_test_note(args):
     client = HostClient()
@@ -133,8 +253,8 @@ def cmd_gui(args):
     if not check_or_start_host(client):
         print("❌ Could not connect to Soundscape host.")
         sys.exit(1)
-    client.open_gui()
-    print("✅ Opened Serum 2 GUI window.")
+    client.open_gui(channel={"pad": 0, "plucks": 1, "bass": 2}[args.voice])
+    print(f"✅ Opened Serum 2 {args.voice} window.")
 
 def cmd_mute(args):
     client = HostClient()
@@ -152,6 +272,14 @@ def cmd_unmute(args):
     client.mute(False)
     print("🔊 Soundscape audio unmuted.")
 
+def cmd_quit(args):
+    client = HostClient()
+    if not client.connect():
+        print("❌ Could not connect to Soundscape host (is it running?).")
+        sys.exit(1)
+    client.quit()
+    print("🛑 Sent quit command to Soundscape menu bar host.")
+
 def cmd_service(args):
     plist_path = os.path.expanduser("~/Library/LaunchAgents/com.soundscape.engine.plist")
     action = args.action
@@ -166,6 +294,7 @@ def cmd_service(args):
         else:
             print("⚪ Soundscape LaunchAgent is NOT loaded.")
     elif action == "start":
+        clear_menubar_quit()
         if not os.path.exists(plist_path):
             print(f"❌ LaunchAgent plist not found at {plist_path}.")
             sys.exit(1)
@@ -175,6 +304,7 @@ def cmd_service(args):
         subprocess.run(["launchctl", "unload", plist_path])
         print("🛑 Soundscape background service stopped.")
     elif action == "restart":
+        clear_menubar_quit()
         subprocess.run(["launchctl", "unload", plist_path])
         time.sleep(1)
         subprocess.run(["launchctl", "load", plist_path])
@@ -193,12 +323,15 @@ def main():
     parser = argparse.ArgumentParser(description="Soundscape: Dynamic live audio for coding agents")
     subparsers = parser.add_subparsers(dest="command")
 
-    subparsers.add_parser("start", help="Start the soundscape brain in foreground")
+    start_parser = subparsers.add_parser("start", help="Start the soundscape brain in foreground")
+    start_parser.add_argument("--force", "-f", action="store_true", help="Force startup, ignoring previous menu bar quit")
     subparsers.add_parser("test-note", help="Send a MIDI chord to the current pad (does not initialize the sound bank)")
     subparsers.add_parser("test-stingers", help="Play all 4 lifecycle event stingers (Startup, Prompt, Complete, Termination)")
-    subparsers.add_parser("gui", help="Open the Aurora pad instance of Serum 2")
+    gui_parser = subparsers.add_parser("gui", help="Open a Serum instrument window")
+    gui_parser.add_argument("voice", nargs="?", choices=["pad", "plucks", "bass"], default="pad")
     subparsers.add_parser("mute", help="Mute Soundscape audio")
     subparsers.add_parser("unmute", help="Unmute Soundscape audio")
+    subparsers.add_parser("quit", help="Quit Soundscape menu bar host (enters standby until new agent)")
 
     svc_parser = subparsers.add_parser("service", help="Manage an already-installed Soundscape LaunchAgent")
     svc_parser.add_argument("action", choices=["status", "start", "stop", "restart", "logs"], default="status", nargs="?")
@@ -216,6 +349,8 @@ def main():
         cmd_mute(args)
     elif args.command == "unmute":
         cmd_unmute(args)
+    elif args.command == "quit":
+        cmd_quit(args)
     elif args.command == "service":
         cmd_service(args)
     else:

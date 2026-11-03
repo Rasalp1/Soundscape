@@ -9,20 +9,6 @@ import AppKit
     func uiView(forAudioUnit inAudioUnit: AudioUnit, in inPreferredSize: NSSize) -> NSView?
 }
 
-private class ParamWatcher: NSObject {
-    weak var manager: AudioEngineManager?
-    
-    init(manager: AudioEngineManager) {
-        self.manager = manager
-    }
-    
-    override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
-        guard let manager = manager, !manager.isProgrammaticUpdate else { return }
-        guard let param = object as? AUParameter else { return }
-        manager.handleUserParameterChange(param: param)
-    }
-}
-
 public class AudioEngineManager: NSObject {
     public static let shared = AudioEngineManager()
     
@@ -33,14 +19,15 @@ public class AudioEngineManager: NSObject {
     private let outputGain = AVAudioMixerNode()
     private let space = AVAudioUnitReverb()
     private let echo = AVAudioUnitDelay()
-    private var pluginWindow: NSWindow?
-    private var pluginViewController: NSViewController?
+    private var pluginWindows: [Int: NSWindow] = [:]
+    private var pendingWindows = Set<Int>()
+    private var pluginViewControllers: [Int: NSViewController] = [:]
     private var isMuted = false
     private var savedVolume: Float = 1.0
     
-    // Tracks when parameters are modified via IPC vs by user in the UI
+    // State-loading guard; automation notifications use AU originator tokens.
     fileprivate var isProgrammaticUpdate = false
-    private var paramWatcher: ParamWatcher?
+    private var observerTokens: [Int: AUParameterObserverToken] = [:]
     private var lastUserLogTime: [String: TimeInterval] = [:]
     
     // Parameter dictionary cached by display name (case-insensitive)
@@ -88,19 +75,14 @@ public class AudioEngineManager: NSObject {
             self.voices = [unit]
             self.engine.connect(unit, to: self.engine.mainMixerNode, format: nil)
             
-            // Index the parameter tree and install real-time UI interaction listeners
+            // Index the initial parameter tree; observers are installed per instance.
             if let tree = unit.auAudioUnit.parameterTree {
                 for p in tree.allParameters {
                     self.parameterMap[p.displayName.lowercased()] = p
                 }
                 print("✅ Indexed \(self.parameterMap.count) parameters for programmatic control")
                 
-                let watcher = ParamWatcher(manager: self)
-                self.paramWatcher = watcher
-                for p in tree.allParameters {
-                    p.addObserver(watcher, forKeyPath: "value", options: [.new], context: nil)
-                }
-                print("👀 Installed real-time UI interaction listeners across \(tree.allParameters.count) Serum parameters")
+
             }
             
             do {
@@ -122,6 +104,7 @@ public class AudioEngineManager: NSObject {
                 }
                 
                 self.voiceParameters = [self.parameterMap]
+                self.installObserver(layer: 0)
                 self.loadAdditionalVoices(desc: desc, completion: completion)
             } catch {
                 completion(false, "Failed to start AVAudioEngine: \(error.localizedDescription)")
@@ -136,12 +119,12 @@ public class AudioEngineManager: NSObject {
             engine.attach(echo)
             engine.attach(space)
             engine.attach(outputGain)
-            echo.delayTime = 0.43
-            echo.feedback = 28
-            echo.lowPassCutoff = 4200
-            echo.wetDryMix = 12
+            echo.delayTime = 0.52
+            echo.feedback = 35
+            echo.lowPassCutoff = 3600
+            echo.wetDryMix = 22
             space.loadFactoryPreset(.largeHall)
-            space.wetDryMix = 24
+            space.wetDryMix = 48
             engine.disconnectNodeOutput(engine.mainMixerNode)
             engine.connect(engine.mainMixerNode, to: echo, format: nil)
             engine.connect(echo, to: space, format: nil)
@@ -162,10 +145,24 @@ public class AudioEngineManager: NSObject {
             var parameters: [String: AUParameter] = [:]
             for p in unit.auAudioUnit.parameterTree?.allParameters ?? [] {
                 parameters[p.displayName.lowercased()] = p
+                if p.address >= 7000000 && p.address <= 7007000 && p.address % 1000 == 0 {
+                    parameters["macro \((p.address - 7000000) / 1000 + 1)"] = p
+                }
             }
             self.voiceParameters.append(parameters)
+            self.installObserver(layer: self.voices.count - 1)
             self.loadAdditionalVoices(desc: desc, completion: completion)
         }
+    }
+
+    private func installObserver(layer: Int) {
+        guard let tree = voices[layer].auAudioUnit.parameterTree else { return }
+        let token = tree.token(byAddingParameterObserver: { [weak self] address, value in
+            guard let self = self, let parameter = tree.parameter(withAddress: address) else { return }
+            // Originator tokens exclude our own writes, including delayed AU callbacks.
+            self.handleUserParameterChange(param: parameter, value: value, layer: layer)
+        })
+        observerTokens[layer] = token
     }
 
     public var isReady: Bool { voices.count == 3 && engine.isRunning }
@@ -186,7 +183,21 @@ public class AudioEngineManager: NSObject {
         }
         isProgrammaticUpdate = true
         defer { isProgrammaticUpdate = false }
+        if let token = observerTokens.removeValue(forKey: layer) {
+            voices[layer].auAudioUnit.parameterTree?.removeParameterObserver(token)
+        }
         voices[layer].auAudioUnit.fullState = state
+        // Loading FX may change the parameter tree. Refresh before observing it.
+        var parameters: [String: AUParameter] = [:]
+        for p in voices[layer].auAudioUnit.parameterTree?.allParameters ?? [] {
+            parameters[p.displayName.lowercased()] = p
+                if p.address >= 7000000 && p.address <= 7007000 && p.address % 1000 == 0 {
+                    parameters["macro \((p.address - 7000000) / 1000 + 1)"] = p
+                }
+        }
+        voiceParameters[layer] = parameters
+        if layer == 0 { parameterMap = parameters }
+        installObserver(layer: layer)
         return true
     }
 
@@ -218,25 +229,15 @@ public class AudioEngineManager: NSObject {
     
     // MARK: - Real-Time User Interface Interaction Handler
     
-    fileprivate func handleUserParameterChange(param: AUParameter) {
-        let name = param.displayName
-        let val = param.value
-        
-        
-        let now = Date().timeIntervalSince1970
-        let last = lastUserLogTime[name] ?? 0
-        if (now - last) > 0.35 {
-            lastUserLogTime[name] = now
-            print("🎛️ [UI Interaction] User adjusted '\(name)' to \(String(format: "%.3f", val)) — broadcasting to engine")
-        }
-        
+    fileprivate func handleUserParameterChange(param: AUParameter, value: Float, layer: Int) {
         IPCServer.shared.broadcast(event: [
-            "event": "param_changed",
-            "name": name,
-            "value": Double(val)
+            "event": "param_changed", "channel": layer,
+            "name": (param.address >= 7000000 && param.address <= 7007000 && param.address % 1000 == 0)
+                ? "Macro \((param.address - 7000000) / 1000 + 1)" : param.displayName,
+            "value": Double(value)
         ])
     }
-    
+
     // MARK: - Programmatic Parameter Control (Knobs, Sliders, Switches)
     
     @discardableResult
@@ -245,12 +246,14 @@ public class AudioEngineManager: NSObject {
               let p = voiceParameters[layer][name.lowercased()] else { return false }
         isProgrammaticUpdate = true
         defer { isProgrammaticUpdate = false }
-        p.value = p.minValue + max(0, min(1, value)) * (p.maxValue - p.minValue)
+        p.setValue(p.minValue + max(0, min(1, value)) * (p.maxValue - p.minValue),
+                   originator: observerTokens[layer])
         return true
     }
 
-    public func getParameter(name: String) -> Float? {
-        return parameterMap[name.lowercased()]?.value
+    public func getParameter(name: String, layer: Int = 0) -> Float? {
+        guard voiceParameters.indices.contains(layer) else { return nil }
+        return voiceParameters[layer][name.lowercased()]?.value
     }
 
     // MARK: - MIDI Routing
@@ -284,8 +287,8 @@ public class AudioEngineManager: NSObject {
     }
 
     public func setFX(reverbMix: Float, delayMix: Float) {
-        space.wetDryMix = max(0, min(0.45, reverbMix)) * 100
-        echo.wetDryMix = max(0, min(0.30, delayMix)) * 100
+        space.wetDryMix = max(0, min(0.85, reverbMix)) * 100
+        echo.wetDryMix = max(0, min(0.50, delayMix)) * 100
     }
 
     public func pitchBend(value: UInt16, channel: UInt8 = 0) {
@@ -309,46 +312,58 @@ public class AudioEngineManager: NSObject {
     
     // MARK: - Serum GUI Window
     
-    public func togglePluginWindow() {
+    public func instanceInfo() -> [[String: Any]] {
+        return voices.indices.map { layer in
+            ["channel": layer, "name": ["Aurora", "Prism", "Root"][layer],
+             "window_visible": pluginWindows[layer]?.isVisible ?? false,
+             "window_title": pluginWindows[layer]?.title ?? ""]
+        }
+    }
+
+    public func togglePluginWindow(layer: Int = 0) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            if let win = self.pluginWindow, win.isVisible {
+            if let win = self.pluginWindows[layer], win.isVisible {
                 win.orderOut(nil)
                 return
             }
-            self.showPluginWindow()
+            self.showPluginWindow(layer: layer)
         }
     }
     
-    public func showPluginWindow() {
+    public func showPluginWindow(layer: Int = 0) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            guard let unit = self.serumAudioUnit else {
+            guard self.voices.indices.contains(layer) else {
                 print("Cannot show window: Serum 2 is not loaded")
                 return
             }
             
-            if let win = self.pluginWindow {
+            let unit = self.voices[layer]
+            if let win = self.pluginWindows[layer] {
                 win.makeKeyAndOrderFront(nil)
                 NSApp.activate(ignoringOtherApps: true)
                 return
             }
             
+            guard !self.pendingWindows.contains(layer) else { return }
+            self.pendingWindows.insert(layer)
             unit.auAudioUnit.requestViewController { [weak self] (viewController: NSViewController?) in
                 guard let self = self else { return }
                 DispatchQueue.main.async {
+                    self.pendingWindows.remove(layer)
                     if let vc = viewController {
-                        self.pluginViewController = vc
-                        self.presentWindow(with: vc.view, controller: vc)
+                        self.pluginViewControllers[layer] = vc
+                        self.presentWindow(with: vc.view, controller: vc, layer: layer)
                     } else {
-                        self.loadAUv2UI(audioUnit: unit.audioUnit)
+                        self.loadAUv2UI(audioUnit: unit.audioUnit, layer: layer)
                     }
                 }
             }
         }
     }
     
-    private func loadAUv2UI(audioUnit: AudioUnit) {
+    private func loadAUv2UI(audioUnit: AudioUnit, layer: Int) {
         var propertySize: UInt32 = 0
         var isWritable: DarwinBoolean = false
         let status = AudioUnitGetPropertyInfo(
@@ -404,13 +419,13 @@ public class AudioEngineManager: NSObject {
                 typealias Function = @convention(c) (AnyObject, Selector, AudioUnit, NSSize) -> AnyObject?
                 let function = unsafeBitCast(method_getImplementation(method), to: Function.self)
                 if let viewObj = function(factory, sel, audioUnit, prefSize) as? NSView {
-                    self.presentWindow(with: viewObj, controller: nil)
+                    self.presentWindow(with: viewObj, controller: nil, layer: layer)
                 }
             }
         }
     }
     
-    private func presentWindow(with view: NSView, controller: NSViewController? = nil) {
+    private func presentWindow(with view: NSView, controller: NSViewController? = nil, layer: Int) {
         let contentRect = NSRect(x: 100, y: 100, width: max(view.frame.width, 850), height: max(view.frame.height, 550))
         let window = NSWindow(
             contentRect: contentRect,
@@ -418,7 +433,7 @@ public class AudioEngineManager: NSObject {
             backing: .buffered,
             defer: false
         )
-        window.title = "Serum 2 — Soundscape Host"
+        window.title = "Serum 2 — \(["Aurora · Pad", "Prism · Plucks", "Root · Bass"][layer])"
         window.isReleasedWhenClosed = false
         if let controller = controller {
             window.contentViewController = controller
@@ -428,6 +443,6 @@ public class AudioEngineManager: NSObject {
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        self.pluginWindow = window
+        self.pluginWindows[layer] = window
     }
 }
