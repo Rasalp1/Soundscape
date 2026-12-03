@@ -21,7 +21,7 @@ visually; automation resolves `Macro 1`–`Macro 8` through their stable AU addr
 
 ## Build and replace running code
 
-Requirements: macOS, Xcode command-line tools, Python 3.10+, `zstd`, `rtk`, and a
+Requirements: macOS, Xcode command-line tools, Python 3.10+, `zstd`, and a
 licensed/registered Serum 2.1.5 AU. No additional Python packages are required.
 
 ```bash

@@ -49,6 +49,24 @@ class EngineTests(unittest.TestCase):
         c._off(1, 72)
         self.assertEqual([call[0] for call in h.calls], ['on', 'off'])
 
+    def test_root_bass_strictly_monophonic(self):
+        h = Host(); c = Conductor(h)
+        c._on(2, 36, 60)
+        self.assertEqual([call[0] for call in h.calls], ['on'])
+        self.assertEqual(c.note_counts, {(2, 36): 1})
+        # Playing another root note immediately releases the previous one
+        c._on(2, 40, 65)
+        self.assertEqual([call[0] for call in h.calls], ['on', 'off', 'on'])
+        self.assertEqual(h.calls[1], ('off', (36,), {'channel': 2}))
+        self.assertEqual(h.calls[2], ('on', (40, 65), {'channel': 2}))
+        self.assertEqual(c.note_counts, {(2, 40): 1})
+        # Non-root layers still support multiple voices
+        c._on(1, 72, 60)
+        c._on(1, 76, 60)
+        self.assertIn((1, 72), c.note_counts)
+        self.assertIn((1, 76), c.note_counts)
+        self.assertEqual(patch(2)['Mono Toggle'], 1.0)
+
     def test_common_chord_tones_remain_held_and_transpose(self):
         h = Host(); c = Conductor(h, root_note=50, seed=17)
         c.composer.harmony = lambda root, tension: ([root, root+7, root+14, root+16], 38, 12)
@@ -108,7 +126,11 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(processor['ModSlot0']['source'], [6,25])
             self.assertGreater(processor['ModSlot0']['plainParams']['kParamAmount'], 0)
             self.assertEqual(processor['LFO0']['plainParams']['kParamMode'], 'Free')
-            self.assertEqual(len(processor['FXRack0']['FX']), 3)
+            expected_fx = 0 if role == 'Root' else 3
+            self.assertEqual(len(processor['FXRack0']['FX']), expected_fx)
+            if role == 'Root':
+                routes = [v for k,v in processor.items() if k.startswith('ModSlot') and 'destModuleTypeString' in v]
+                self.assertFalse(any('FX' in r.get('destModuleTypeString', '') for r in routes))
             self.assertEqual(processor['VoiceFilter1']['plainParams']['kParamEnable'], 1)
 
     def test_pad_uses_three_complementary_tables_and_independent_motion(self):
@@ -177,8 +199,7 @@ class EngineTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             with mock_patch('soundscape.cli.CONFIG_DIR', td), \
-                 mock_patch('soundscape.cli.MENUBAR_QUIT_FILE', f'{td}/menubar_quit'), \
-                 mock_patch('soundscape.cli.TMP_QUIT_FILE', f'{td}/tmp_menubar_quit'):
+                 mock_patch('soundscape.cli.MENUBAR_QUIT_FILE', f'{td}/menubar_quit'):
 
                 clear_menubar_quit()
                 self.assertFalse(is_menubar_quit())

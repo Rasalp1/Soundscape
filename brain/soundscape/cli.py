@@ -13,47 +13,44 @@ from .agent_watcher import AgentWatcher
 
 CONFIG_DIR = os.path.expanduser("~/.config/soundscape")
 MENUBAR_QUIT_FILE = os.path.join(CONFIG_DIR, "menubar_quit")
-TMP_QUIT_FILE = "/tmp/soundscape_menubar_quit"
+SOCKET_PATH = os.path.join(CONFIG_DIR, "soundscape.sock")
 
 def is_menubar_quit() -> bool:
-    return os.path.exists(MENUBAR_QUIT_FILE) or os.path.exists(TMP_QUIT_FILE)
+    return os.path.exists(MENUBAR_QUIT_FILE)
 
 def get_menubar_quit_time() -> float:
-    for path in (MENUBAR_QUIT_FILE, TMP_QUIT_FILE):
-        if os.path.exists(path):
+    if os.path.exists(MENUBAR_QUIT_FILE):
+        try:
+            with open(MENUBAR_QUIT_FILE, "r") as f:
+                content = f.read().strip()
+            if not content:
+                return os.path.getmtime(MENUBAR_QUIT_FILE)
+            data = json.loads(content)
+            return float(data.get("timestamp", os.path.getmtime(MENUBAR_QUIT_FILE)))
+        except Exception:
             try:
-                with open(path, "r") as f:
-                    content = f.read().strip()
-                if not content:
-                    return os.path.getmtime(path)
-                data = json.loads(content)
-                return float(data.get("timestamp", os.path.getmtime(path)))
+                return float(content)
             except Exception:
-                try:
-                    return float(content)
-                except Exception:
-                    return os.path.getmtime(path)
+                return os.path.getmtime(MENUBAR_QUIT_FILE)
     return 0.0
 
 def clear_menubar_quit():
-    for path in (MENUBAR_QUIT_FILE, TMP_QUIT_FILE):
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-        except OSError:
-            pass
+    try:
+        if os.path.exists(MENUBAR_QUIT_FILE):
+            os.remove(MENUBAR_QUIT_FILE)
+    except OSError:
+        pass
 
 def set_menubar_quit(timestamp: Optional[float] = None):
     if timestamp is None:
         timestamp = time.time()
     os.makedirs(CONFIG_DIR, exist_ok=True)
     payload = json.dumps({"timestamp": timestamp, "reason": "menubar_quit"}) + "\n"
-    for path in (MENUBAR_QUIT_FILE, TMP_QUIT_FILE):
-        try:
-            with open(path, "w") as f:
-                f.write(payload)
-        except OSError:
-            pass
+    try:
+        with open(MENUBAR_QUIT_FILE, "w") as f:
+            f.write(payload)
+    except OSError:
+        pass
 
 def wait_for_new_coding_agent(stop_event: threading.Event, min_time: Optional[float] = None) -> Optional[Dict[str, Any]]:
     quit_time = min_time if min_time is not None else (get_menubar_quit_time() or time.time())
@@ -71,7 +68,7 @@ def wait_for_new_coding_agent(stop_event: threading.Event, min_time: Optional[fl
         while not stop_event.is_set():
             if new_agent_found.wait(timeout=0.5):
                 return discovered_event
-            if os.path.exists("/tmp/soundscape.sock") and not is_menubar_quit():
+            if os.path.exists(SOCKET_PATH) and not is_menubar_quit():
                 return {"type": "session_start", "agent": "Manual Launch", "session_id": "manual"}
     finally:
         watcher.stop()

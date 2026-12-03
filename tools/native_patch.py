@@ -22,14 +22,17 @@ def configure(processor, controller, role):
         controller[f'Macro{i}'] = {'name': name}
     def fx(kind, type_id, **params):
         return {'type': type_id, kind: {'plainParams': params}}
-    processor['FXRack0']['FX'] = [
-        fx('FXChorus',3,kParamRate=.17,kParamDelay=7.,kParamDelay2=11.,
-           kParamDepth=3.8,kParamFeedback=10.,kParamFilt=4500.,kParamWet=(28.,12.,0.)[role]),
-        fx('FXDelay',4,kParamBeatSync=0.,kParamTimeL=.61,kParamTimeR=.89,
-           kParamFeedback=42.,kParamFreq=2200.,kParamBW=2.4,kParamWet=(28.,22.,0.)[role]),
-        fx('FXReverb',6,kParamType='kHall',kParamDelay=35.,kParamSize=96. if role == 0 else 78.,
-           kParamFeedback=82. if role == 0 else 46.,kParamFreq=30.,kParamFreqB=25.,kParamWidth=100.,
-           kParamWet=(55.,30.,4.)[role])]
+    if role == 2:
+        processor['FXRack0']['FX'] = []
+    else:
+        processor['FXRack0']['FX'] = [
+            fx('FXChorus',3,kParamRate=.17,kParamDelay=7.,kParamDelay2=11.,
+               kParamDepth=3.8,kParamFeedback=10.,kParamFilt=4500.,kParamWet=(28.,12.)[role]),
+            fx('FXDelay',4,kParamBeatSync=0.,kParamTimeL=.61,kParamTimeR=.89,
+               kParamFeedback=42.,kParamFreq=2200.,kParamBW=2.4,kParamWet=(28.,22.)[role]),
+            fx('FXReverb',6,kParamType='kHall',kParamDelay=35.,kParamSize=96. if role == 0 else 78.,
+               kParamFeedback=82. if role == 0 else 46.,kParamFreq=30.,kParamFreqB=25.,kParamWidth=100.,
+               kParamWet=(55.,30.)[role])]
     routes=[]
     def route(source, module, module_id, parameter, param_id, amount, bipolar=False, via=0):
         routes.append({'source':[source,via], 'destModuleTypeString':module,
@@ -45,11 +48,12 @@ def configure(processor, controller, role):
     route(7,'Oscillator',1,'kParamPan',2,16,True,25)
     route(26,'VoiceFilter',0,'kParamFreq',3,18)
     route(26,'VoiceFilter',0,'kParamDrive',5,12)
-    route(27,'FXDelay',1,'kParamWet',1,12 if role!=2 else 0)
-    route(27,'FXReverb',2,'kParamWet',1,16 if role!=2 else 4)
-    route(28,'Oscillator',1,'kParamVolume',1,12 if role!=2 else 0)
+    if role != 2:
+        route(27,'FXDelay',1,'kParamWet',1,12)
+        route(27,'FXReverb',2,'kParamWet',1,16)
+        route(28,'Oscillator',1,'kParamVolume',1,12)
+        route(7,'FXChorus',0,'kParamWet',1,5,True,25)
     route(28,'VoiceFilter',1,'kParamFreq',3,15)
-    route(7,'FXChorus',0,'kParamWet',1,5 if role!=2 else 0,True,25)
     if role == 0:
         # Slow independent air scan and breathing: small gains preserve headroom.
         route(8,'WTOsc',2,'kParamTablePos',6,32,True,25)
@@ -58,5 +62,6 @@ def configure(processor, controller, role):
         route(8,'Oscillator',1,'kParamVolume',1,-8,True,25)
         route(28,'Oscillator',2,'kParamVolume',1,7)
         route(9,'WTOsc',0,'kParamTablePos',6,5,True,25)
-    for i, entry in enumerate(routes):processor[f'ModSlot{i}']=entry
+    for i in range(64):
+        processor[f'ModSlot{i}'] = routes[i] if i < len(routes) else {'plainParams': {}}
     return processor, controller

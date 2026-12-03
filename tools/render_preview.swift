@@ -60,6 +60,7 @@ var energy = 0.0
 var count = 0
 let frames = Int64((plan["duration"] as? Double ?? 32) * 44100)
 var failures = 0
+var activeRootPreviewNote: Int? = nil
 while engine.manualRenderingSampleTime < frames {
     let time = Double(engine.manualRenderingSampleTime) / 44100
     while eventIndex < events.count && (events[eventIndex]["time"] as! Double) <= time {
@@ -67,6 +68,16 @@ while engine.manualRenderingSampleTime < frames {
         let layer = event["layer"] as! Int
         if let note = event["note"] as? Int {
             let velocity = event["velocity"] as! Int
+            if layer == 2 {
+                if velocity > 0 {
+                    if let prev = activeRootPreviewNote, prev != note {
+                        MusicDeviceMIDIEvent(units[2].audioUnit, 0x80, UInt32(prev), 0, 0)
+                    }
+                    activeRootPreviewNote = note
+                } else if activeRootPreviewNote == note {
+                    activeRootPreviewNote = nil
+                }
+            }
             MusicDeviceMIDIEvent(units[layer].audioUnit, velocity == 0 ? 0x80 : 0x90, UInt32(note), UInt32(velocity), 0)
         } else if let name = event["name"] as? String {
             maps[layer][name]?.value = Float(event["value"] as! Double)

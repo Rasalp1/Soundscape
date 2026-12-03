@@ -1,11 +1,15 @@
+import os
 import socket
 import json
 import time
 import threading
 from typing import Optional, Dict, Any, Callable
 
+DEFAULT_SOCKET_PATH = os.path.expanduser("~/.config/soundscape/soundscape.sock")
+
+
 class HostClient:
-    def __init__(self, socket_path: str = "/tmp/soundscape.sock", on_event: Optional[Callable[[Dict[str, Any]], None]] = None):
+    def __init__(self, socket_path: str = DEFAULT_SOCKET_PATH, on_event: Optional[Callable[[Dict[str, Any]], None]] = None):
         self.socket_path = socket_path
         self.on_event = on_event
         self.sock: Optional[socket.socket] = None

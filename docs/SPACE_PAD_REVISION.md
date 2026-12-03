@@ -24,7 +24,7 @@ This design crafts an expansive, warm, living ambient drone soundscape powered b
 
 ## 4. Seamless Drone Continuity & Spatial Architecture
 - **Held Common Tones**: Modal chords cross-dissolve with 2.5s release overlap.
-- **Sub-Bass Pedal Drone**: Anchored root bass transitions overlap for 2.8s, eliminating sub gaps.
+- **Sub-Bass Pedal Drone**: Anchored root bass transitions strictly enforce single-voice monophony (previous bass note released immediately on transition; Root VST has Mono Toggle active and all native FX removed).
 - **Master Spatial Bus**: Expansive large hall reverb (wet 45%-65%) and filtered tape delay (wet 20%-30%) breathing dynamically with tension and agent flow.
 
 Restart the conductor (`./soundscape service restart`) to load the rebuilt bank. Offline preview (`assets/Soundscape-preview.wav`) renders using the validated Serum 2 AU engine.

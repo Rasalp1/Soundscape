@@ -53,7 +53,7 @@ Unison detune is 0.32 (A), 0.24 (B), 0.28 (C) across a full 180° stereo panoram
 | Sustain | 0.90 | 0 | 0.85 |
 | Release | 0.80 | 0.52 | 0.60 |
 
-Unison counts are per note. Long releases (0.80) and 2.5s cross-dissolving chord overlaps provide a continuous, unbroken ambient soundscape. Bass notes overlap for 2.8s during chord transitions to ensure an uninterrupted sub foundation.
+Unison counts are per note. Long releases (0.80) and 2.5s cross-dissolving chord overlaps provide a continuous, unbroken ambient soundscape on the pad layer. The Root bass strictly plays only one note at once with mono voicing and immediate previous-note release on chord transitions.
 
 ## Native motion
 
@@ -86,11 +86,11 @@ not rotate when the internal matrix modulates them.
 
 ## Space
 
-Each instance uses native chorus, stereo delay, and hall reverb. Chorus runs at
+Aurora and Prism use native chorus, stereo delay, and hall reverb, while Root operates completely dry with all native FX removed. Chorus runs at
 0.17 Hz with 7/11 ms delays, depth 3.4, feedback 8, and a 6.5 kHz filter. Base wet
-levels are 20/8/0 for Aurora/Prism/Root. Delay uses unsynchronized 375/500 ms taps,
-feedback 24 and a 2.8 kHz filter, with base wet levels 8/15/0. Hall has predelay
-18 ms, size 78, feedback 46, width 75, and base wet levels 18/16/3. These are
+levels are 20/8 for Aurora/Prism. Delay uses unsynchronized 375/500 ms taps,
+feedback 24 and a 2.8 kHz filter, with base wet levels 8/15. Hall has predelay
+18 ms, size 78, feedback 46, width 75, and base wet levels 18/16. These are
 observed plain state values, distinct from normalized AU parameters.
 
 A restrained shared host delay and room connect the ensemble. No pitch-shifting

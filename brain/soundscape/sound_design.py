@@ -109,6 +109,7 @@ def patch(role):
         # Root (Bass)
         settings = {
             'Main Vol': 0.42, 'Bus 1 Vol': 0.50,
+            'Mono Toggle': 1.0,
             'A Enable': 1, 'B Enable': 0, 'C Enable': 0,
             'Sub Enable': 0, 'Noise Enable': 0,
             'A Level': 0.50, 'A Unison': 0, # Clean mono anchor
@@ -118,12 +119,12 @@ def patch(role):
             'Filter 1 On': 1, 'Filter 1 Type': 0.009345794,
             'Filter 1 Freq': 0.26,        # Deep warm sub lowpass
             'Filter 1 Res': 0.14, 'Filter 1 Drive': 0.15,
-            'Filter 1 Wet': 1.0, 'Filter 1>BUS1': 1.0,
+            'Filter 1 Wet': 1.0, 'Filter 1>BUS1': 0.0,
             'A>Filter Balance': 0, 'Filter 2 On': 0,
             'A>BUS1': 0,
             'Env 1 Attack': 0.42, 'Env 1 Decay': 0.45,
             'Env 1 Sustain': 0.85, 'Env 1 Release': 0.60,
-            'Macro 1': 0.50, 'Macro 2': 0.30, 'Macro 3': 0.10, 'Macro 4': 0.15,
+            'Macro 1': 0.50, 'Macro 2': 0.30, 'Macro 3': 0.0, 'Macro 4': 0.15,
         }
     return settings
 
@@ -193,7 +194,7 @@ def modulation(seconds, tension, flow):
         phase = seconds + layer * 11
         targets[layer, 'Macro 1'] = 0.58 + 0.12 * math.sin(phase * 0.19) + 0.12 * flow
         targets[layer, 'Macro 2'] = 0.22 + 0.32 * tension + 0.08 * math.sin(phase * 0.071)
-        targets[layer, 'Macro 3'] = (0.85 if layer == 0 else 0.40) + 0.08 * math.sin(phase * 0.047) + 0.06 * (1 - flow)
+        targets[layer, 'Macro 3'] = 0.0 if layer == 2 else ((0.85 if layer == 0 else 0.40) + 0.08 * math.sin(phase * 0.047) + 0.06 * (1 - flow))
         targets[layer, 'Macro 4'] = (0.60 if layer == 0 else 0.40) + 0.10 * math.sin(phase * 0.113) + 0.08 * flow
 
     return targets

@@ -7,7 +7,6 @@ public class AppDelegate: NSObject, NSApplicationDelegate {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let marker = home.appendingPathComponent(".config/soundscape/menubar_quit")
         try? FileManager.default.removeItem(at: marker)
-        try? FileManager.default.removeItem(atPath: "/tmp/soundscape_menubar_quit")
 
         print("Starting Soundscape Host...")
         

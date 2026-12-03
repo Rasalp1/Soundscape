@@ -24,6 +24,7 @@ public class AudioEngineManager: NSObject {
     private var pluginViewControllers: [Int: NSViewController] = [:]
     private var isMuted = false
     private var savedVolume: Float = 1.0
+    private var activeRootNote: UInt8? = nil
     
     // State-loading guard; automation notifications use AU originator tokens.
     fileprivate var isProgrammaticUpdate = false
@@ -202,6 +203,7 @@ public class AudioEngineManager: NSObject {
     }
 
     public func stop() {
+        activeRootNote = nil
         for channel in UInt8(0)...UInt8(2) { allNotesOff(channel: channel) }
         engine.stop()
     }
@@ -261,6 +263,13 @@ public class AudioEngineManager: NSObject {
     public func noteOn(note: UInt8, velocity: UInt8, channel: UInt8 = 0) {
         guard voices.indices.contains(Int(channel)) else { return }
         let unit = voices[Int(channel)]
+        if channel == 2 {
+            if let prev = activeRootNote, prev != note {
+                let offStatus = UInt32(0x80 | (channel & 0x0F))
+                MusicDeviceMIDIEvent(unit.audioUnit, offStatus, UInt32(prev), 0, 0)
+            }
+            activeRootNote = note
+        }
         let status = UInt32(0x90 | (channel & 0x0F))
         MusicDeviceMIDIEvent(unit.audioUnit, status, UInt32(note), UInt32(velocity), 0)
 
@@ -269,6 +278,9 @@ public class AudioEngineManager: NSObject {
     public func noteOff(note: UInt8, velocity: UInt8 = 0, channel: UInt8 = 0) {
         guard voices.indices.contains(Int(channel)) else { return }
         let unit = voices[Int(channel)]
+        if channel == 2 && activeRootNote == note {
+            activeRootNote = nil
+        }
         let status = UInt32(0x80 | (channel & 0x0F))
         MusicDeviceMIDIEvent(unit.audioUnit, status, UInt32(note), UInt32(velocity), 0)
 
@@ -302,6 +314,9 @@ public class AudioEngineManager: NSObject {
     }
     
     public func allNotesOff(channel: UInt8 = 0) {
+        if channel == 2 {
+            activeRootNote = nil
+        }
         guard voices.indices.contains(Int(channel)) else { return }
         let unit = voices[Int(channel)]
         let status = UInt32(0xB0 | (channel & 0x0F))

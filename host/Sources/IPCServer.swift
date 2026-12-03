@@ -8,14 +8,22 @@ public class IPCServer {
     public static let shared = IPCServer()
     public weak var delegate: IPCServerDelegate?
     
-    private let socketPath = "/tmp/soundscape.sock"
+    private let socketDir: URL
+    private let socketPath: String
     private let ipcQueue = DispatchQueue(label: "com.soundscape.ipc", qos: .userInteractive)
     private var serverSource: DispatchSourceRead?
     private var serverSocket: Int32 = -1
     private var clientSources: [Int32: DispatchSourceRead] = [:]
     private var clientBuffers: [Int32: Data] = [:]
+
+    private init() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/soundscape")
+        self.socketDir = dir
+        self.socketPath = dir.appendingPathComponent("soundscape.sock").path
+    }
     
     public func start() {
+        try? FileManager.default.createDirectory(at: socketDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         unlink(socketPath)
         
         serverSocket = socket(AF_UNIX, SOCK_STREAM, 0)

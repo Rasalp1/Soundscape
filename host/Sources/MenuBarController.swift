@@ -121,8 +121,6 @@ public class MenuBarController: NSObject, IPCServerDelegate {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let marker = dir.appendingPathComponent("menubar_quit")
         try? payload.write(to: marker, atomically: true, encoding: .utf8)
-        let tmpMarker = URL(fileURLWithPath: "/tmp/soundscape_menubar_quit")
-        try? payload.write(to: tmpMarker, atomically: true, encoding: .utf8)
         print("🛑 Menu bar quit marker set (timestamp: \(now))")
     }
 

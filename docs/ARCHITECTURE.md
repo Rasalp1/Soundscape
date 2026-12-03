@@ -5,7 +5,7 @@
 AgentWatcher polls local Claude Code/Codex JSONL files and feeds a bounded queue.
 The conductor uses one monotonic clock and a timed-action heap. Composer supplies
 stochastic harmony and phrases; a separate macro function supplies slow control
-signals. HostClient sends newline-delimited JSON to `/tmp/soundscape.sock`.
+signals. HostClient sends newline-delimited JSON to `~/.config/soundscape/soundscape.sock`.
 
 ```mermaid
 flowchart LR

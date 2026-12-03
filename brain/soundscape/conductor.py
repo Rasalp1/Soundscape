@@ -82,6 +82,11 @@ class Conductor:
         self.handle_event({'type': 'cue', 'kind': kind})
 
     def _on(self, layer, note, velocity):
+        if layer == 2:
+            for (l, n) in list(self.note_counts.keys()):
+                if l == 2 and n != note:
+                    self.note_counts.pop((l, n), None)
+                    self.host.note_off(n, channel=2)
         key = layer, note
         if key not in self.note_counts:
             self.host.note_on(note, velocity, channel=layer)
@@ -92,7 +97,8 @@ class Conductor:
         count = self.note_counts.get(key, 0)
         if count <= 1:
             self.note_counts.pop(key, None)
-            self.host.note_off(note, channel=layer)
+            if count == 1:
+                self.host.note_off(note, channel=layer)
         else:
             self.note_counts[key] = count - 1
 
@@ -145,9 +151,9 @@ class Conductor:
             self._schedule(now + 2.5, self._off, 0, note)
         self.held = new
         if bass != self.bass_note:
-            self._on(2, bass, self.random.randint(48, 59))
             if self.bass_note is not None:
-                self._schedule(now + 2.8, self._off, 2, self.bass_note)
+                self._off(2, self.bass_note)
+            self._on(2, bass, self.random.randint(48, 59))
             self.bass_note = bass
         self.chord_index += 1
 

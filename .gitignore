@@ -36,5 +36,17 @@ bin/Soundscape.app/Contents/_CodeSignature/
 .env.local
 .env.*.local
 
-# Reproducible offline audition score
+# Reproducible offline audition score & uncompressed render
 config/preview.json
+assets/Soundscape-preview.wav
+
+# Generated machine-specific AU states & wavetables (rebuilt by tools/build.sh)
+config/Aurora.aupreset
+config/Prism.aupreset
+config/Root.aupreset
+assets/wavetables/*.wav
+
+# Compiled macOS host binaries (rebuilt by tools/build.sh)
+bin/soundscape-host
+bin/Soundscape.app/Contents/MacOS/soundscape-host
+bin/play_lush_soundscape
